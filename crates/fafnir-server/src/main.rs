@@ -29,6 +29,7 @@ struct App {
     limiter: Arc<downloads::Limiter>,
     torrents: torrents::Torrents,
     g2: gnutella2::G2,
+    g1: gnutella2::G2,
 }
 
 type Res = Result<Json<Value>, (StatusCode, String)>;
@@ -54,6 +55,7 @@ async fn main() {
         limiter: Arc::default(),
         torrents: Default::default(),
         g2: Default::default(),
+        g1: gnutella2::G2::g1(),
     });
     app.limiter.set(app.settings.lock().unwrap().download_limit_kib);
     let router = Router::new()
@@ -68,9 +70,9 @@ async fn main() {
         .route("/api/torrents", get(list_torrents).post(add_torrent_link))
         .route("/api/torrents/file", post(add_torrent_file))
         .route("/api/torrents/{id}", delete(remove_torrent))
-        .route("/api/g2/search", post(g2_search))
-        .route("/api/g2/search/{id}", get(g2_results))
-        .route("/api/g2/download", post(g2_download))
+        .route("/api/{net}/search", post(g2_search))
+        .route("/api/{net}/search/{id}", get(g2_results))
+        .route("/api/{net}/download", post(g2_download))
         .layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(app);
     let addr = format!("0.0.0.0:{}", var("PORT", "8080"));
@@ -261,29 +263,34 @@ async fn remove_torrent(State(app): State<Arc<App>>, UrlPath(id): UrlPath<usize>
     Ok(Json(json!({ "ok": true })))
 }
 
-// ---------- Gnutella2 ----------
+// ---------- Gnutella (g1) and Gnutella2 (g2) ----------
+
+fn gnutella<'a>(app: &'a App, net: &str) -> Result<&'a gnutella2::G2, (StatusCode, String)> {
+    match net { "g1" => Ok(&app.g1), "g2" => Ok(&app.g2), _ => Err((StatusCode::NOT_FOUND, "no such network".into())) }
+}
 
 #[derive(Deserialize)]
 struct G2Search { q: String }
 
-async fn g2_search(State(app): State<Arc<App>>, Json(req): Json<G2Search>) -> Res {
+async fn g2_search(State(app): State<Arc<App>>, UrlPath(net): UrlPath<String>, Json(req): Json<G2Search>) -> Res {
+    let g = gnutella(&app, &net)?;
     let q = req.q.trim();
     if q.len() < 3 { return Err(bad("search for at least 3 characters")); }
     let http = guarded_client(&app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?; // also the VPN check
     let settings = app.settings.lock().unwrap().clone();
-    let id = app.g2.search(&settings, &http, q).await.map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
-    Ok(Json(json!({ "id": id, "hub": app.g2.hub() })))
+    let id = g.search(&settings, &http, q).await.map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "id": id, "hub": g.hub() })))
 }
 
-async fn g2_results(State(app): State<Arc<App>>, UrlPath(id): UrlPath<String>) -> Res {
-    app.g2.results(&id).map(Json).ok_or((StatusCode::NOT_FOUND, "no such search".into()))
+async fn g2_results(State(app): State<Arc<App>>, UrlPath((net, id)): UrlPath<(String, String)>) -> Res {
+    gnutella(&app, &net)?.results(&id).map(Json).ok_or((StatusCode::NOT_FOUND, "no such search".into()))
 }
 
 #[derive(Deserialize)]
 struct G2Download { id: String, i: usize }
 
-async fn g2_download(State(app): State<Arc<App>>, Json(req): Json<G2Download>) -> Res {
-    let hit = app.g2.hit(&req.id, req.i).ok_or_else(|| bad("no such hit"))?;
+async fn g2_download(State(app): State<Arc<App>>, UrlPath(net): UrlPath<String>, Json(req): Json<G2Download>) -> Res {
+    let hit = gnutella(&app, &net)?.hit(&req.id, req.i).ok_or_else(|| bad("no such hit"))?;
     let url = hit.download_url().ok_or_else(|| bad("This source is firewalled, and Fafnir accepts no incoming connections."))?;
     let url: reqwest::Url = url.parse().map_err(|_| bad("the source gave a bad address"))?;
     let client = guarded_client(&app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;

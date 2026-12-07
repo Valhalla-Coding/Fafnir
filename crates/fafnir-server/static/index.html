@@ -21,8 +21,8 @@ progress{width:120px;accent-color:#e8590c}#msg{min-height:1.5em}
 
 <section><h2>Status</h2><dl id="status"><dt>Status</dt><dd>Loading…</dd></dl></section>
 
-<section><h2>Search Gnutella2</h2>
-<form id="g2"><label style="flex:1">Search<input name="q" minlength="3" required></label><button>Search</button></form>
+<section><h2>Search Gnutella</h2>
+<form id="g2"><label>Network<select name="net"><option value="g2">Gnutella2</option><option value="g1">Gnutella</option></select></label><label style="flex:1">Search<input name="q" minlength="3" required></label><button>Search</button></form>
 <p class="muted" id="g2hub"></p>
 <table><thead><tr><th>Name</th><th>Size</th><th>Source</th><th></th></tr></thead><tbody id="g2hits"></tbody></table>
 </section>
@@ -93,10 +93,10 @@ async function list() {
     <td>${d.state === 'running' ? `<button class="ghost" data-cancel="${d.id}">Cancel</button>` : ''}</td></tr>`).join('');
 }
 
-let g2id = null;
+let g2id = null, g2net = 'g2';
 async function g2poll() {
   if (!g2id) return;
-  const r = await api('/api/g2/search/' + g2id);
+  const r = await api(`/api/${g2net}/search/` + g2id);
   $('#g2hub').textContent = `${r.hits.length} results for "${r.query}" via ${r.hub || 'no hub'}`;
   $('#g2hits').innerHTML = r.hits.map(h => `<tr><td>${esc(h.name)}</td><td>${size(h.size)}</td><td>${esc(h.from)}</td>
     <td>${h.downloadable ? `<button class="ghost" data-g2="${h.i}">Download</button>` : '<span class="muted">firewalled</span>'}</td></tr>`).join('');
@@ -138,7 +138,7 @@ document.addEventListener('click', e => {
   const t = e.target;
   if (t.dataset.go !== undefined) { e.preventDefault(); browse(t.dataset.go); }
   if (t.dataset.pick !== undefined) { $('#dir').value = t.dataset.pick; saveSettings({ download_dir: t.dataset.pick }); }
-  if (t.dataset.g2) api('/api/g2/download', json('POST', { id: g2id, i: +t.dataset.g2 })).then(() => { say('Download started.', true); list(); }).catch(err => say(err.message, false));
+  if (t.dataset.g2) api(`/api/${g2net}/download`, json('POST', { id: g2id, i: +t.dataset.g2 })).then(() => { say('Download started.', true); list(); }).catch(err => say(err.message, false));
   if (t.dataset.tremove) api(`/api/torrents/${t.dataset.tremove}`, { method: 'DELETE' }).then(tlist);
   if (t.dataset.cancel) api(`/api/downloads/${t.dataset.cancel}/cancel`, { method: 'POST' }).then(list);
 });
@@ -150,7 +150,7 @@ $('#add').onsubmit = async e => {
 $('#g2').onsubmit = async e => {
   e.preventDefault();
   $('#g2hub').textContent = 'Connecting to a hub…';
-  try { g2id = (await api('/api/g2/search', json('POST', { q: e.target.q.value }))).id; g2poll(); }
+  try { g2net = e.target.net.value; g2id = (await api(`/api/${g2net}/search`, json('POST', { q: e.target.q.value }))).id; g2poll(); }
   catch (err) { $('#g2hub').textContent = ''; say(err.message, false); }
 };
 $('#tadd').onsubmit = async e => {

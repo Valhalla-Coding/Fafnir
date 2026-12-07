@@ -5,6 +5,7 @@
 //! Control byte: bits 7-6 = length-of-length, bits 5-3 = name length - 1, bit 2 = compound, bit 1 = big-endian.
 
 pub mod client;
+pub mod g1;
 
 /// G2 caches from Shareaza's Data/DefaultServices.dat ("2" and "M" lines); the first answered in Dec 2026.
 pub const CACHES: &[&str] = &[

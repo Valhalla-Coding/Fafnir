@@ -1,13 +1,15 @@
-//! Fafnir's G2 leaf: one hub connection, searches, and hits that can be fetched over HTTP.
-//! It sends no query hash table and answers no searches, so it shares nothing.
+//! Fafnir's Gnutella leaf, for G2 or (with `g1`) classic Gnutella: one hub connection, searches,
+//! and hits that can be fetched over HTTP. It sends no query routing table and answers no searches,
+//! so it shares nothing.
 
-use g2::{Packet, client::{Hit, handshake, parse_gwc, parse_qh2}};
+use g2::{Packet, client::{Hit, handshake, parse_gwc, parse_qh2}, g1};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, sync::mpsc, time::timeout};
 
 #[derive(Default)]
 pub struct G2 {
+    g1: bool,
     link: tokio::sync::Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     hub: Mutex<Option<String>>,
     searches: std::sync::Arc<Mutex<HashMap<[u8; 16], (String, Vec<Hit>)>>>,
@@ -16,6 +18,10 @@ pub struct G2 {
 const AGENT: &str = concat!("Fafnir ", env!("CARGO_PKG_VERSION"));
 
 impl G2 {
+    pub fn g1() -> Self { Self { g1: true, ..Default::default() } }
+
+    fn net(&self) -> &'static str { if self.g1 { "Gnutella" } else { "G2" } }
+
     pub fn hub(&self) -> Option<String> { self.hub.lock().unwrap().clone() }
 
     /// Returns a sender to a live hub, connecting first if needed.
@@ -24,13 +30,13 @@ impl G2 {
         if let Some(tx) = link.as_ref().filter(|tx| !tx.is_closed()) { return Ok(tx.clone()); }
         let mut hubs = vec![];
         for c in g2::CACHES {
-            let url = format!("{c}?get=1&net=gnutella2&client=FAFN&version={}", env!("CARGO_PKG_VERSION"));
+            let url = format!("{c}?get=1&net={}&client=FAFN&version={}", if self.g1 { "gnutella" } else { "gnutella2" }, env!("CARGO_PKG_VERSION"));
             if let Ok(Ok(r)) = timeout(Duration::from_secs(10), http.get(&url).send()).await {
                 hubs.extend(parse_gwc(&r.text().await.unwrap_or_default()));
             }
             if hubs.len() >= 10 { break; }
         }
-        if hubs.is_empty() { return Err("No G2 hub list could be fetched from the web caches.".into()); }
+        if hubs.is_empty() { return Err(format!("No {} host list could be fetched from the web caches.", self.net())); }
         let tx = self.connect_any(settings, hubs).await?;
         *link = Some(tx.clone());
         Ok(tx)
@@ -39,24 +45,37 @@ impl G2 {
     async fn connect_any(&self, settings: &crate::settings::Settings, hubs: Vec<String>) -> Result<mpsc::Sender<Vec<u8>>, String> {
         for hub in hubs {
             let Ok(Ok(mut s)) = timeout(Duration::from_secs(8), crate::net::connect(settings, &hub)).await else { continue };
-            let Ok(Ok((rest, agent))) = timeout(Duration::from_secs(10), handshake(&mut s, AGENT)).await else { continue };
+            let Ok(Ok((rest, agent))) = timeout(Duration::from_secs(10), handshake(&mut s, AGENT, !self.g1)).await else { continue };
             *self.hub.lock().unwrap() = Some(format!("{hub} ({agent})"));
             let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
             let (mut rd, mut wr) = tokio::io::split(s);
             tokio::spawn(async move { while let Some(b) = rx.recv().await { if wr.write_all(&b).await.is_err() { break; } } });
-            let (searches, pong) = (self.searches.clone(), tx.clone());
+            let (searches, pong, is_g1) = (self.searches.clone(), tx.clone(), self.g1);
             tokio::spawn(async move {
                 let mut buf = rest;
+                let add = |guid, hits: Vec<Hit>| if let Some(s) = searches.lock().unwrap().get_mut(&guid) { s.1.extend(hits); };
                 loop {
-                    loop {
+                    while is_g1 {
+                        match g1::Msg::decode(&buf) {
+                            Ok(Some((m, used))) => {
+                                buf.drain(..used);
+                                match m.kind {
+                                    g1::PING => { let _ = pong.send(g1::pong(&m).encode()).await; }
+                                    g1::HIT => add(m.guid, g1::parse_hits(&m)),
+                                    _ => {}
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(_) => return,
+                        }
+                    }
+                    while !is_g1 {
                         match Packet::decode(&buf) {
                             Ok(Some((p, used))) => {
                                 buf.drain(..used);
                                 match p.name.as_slice() {
                                     b"PI" => { let _ = pong.send(Packet::new("PO").encode()).await; }
-                                    b"QH2" => if let Some((guid, hits)) = parse_qh2(&p) {
-                                        if let Some(s) = searches.lock().unwrap().get_mut(&guid) { s.1.extend(hits); }
-                                    },
+                                    b"QH2" => if let Some((guid, hits)) = parse_qh2(&p) { add(guid, hits) },
                                     _ => {}
                                 }
                             }
@@ -70,14 +89,14 @@ impl G2 {
             });
             return Ok(tx);
         }
-        Err("No G2 hub accepted a connection.".into())
+        Err(format!("No {} host accepted a connection.", self.net()))
     }
 
     pub async fn search(&self, settings: &crate::settings::Settings, http: &reqwest::Client, text: &str) -> Result<String, String> {
         let tx = self.link(settings, http).await?;
         let guid = random_guid();
         self.searches.lock().unwrap().insert(guid, (text.to_string(), vec![]));
-        tx.send(g2::query(text, guid).encode()).await.map_err(|_| "the hub connection closed".to_string())?;
+        tx.send(if self.g1 { g1::query(text, guid).encode() } else { g2::query(text, guid).encode() }).await.map_err(|_| "the hub connection closed".to_string())?;
         Ok(hex(&guid))
     }
 
@@ -158,6 +177,57 @@ mod tests {
                 assert_eq!(r["hits"][0]["name"], "hit.mkv");
                 assert_eq!(r["hits"][0]["downloadable"], true);
                 assert!(g.hub().unwrap().contains("FakeHub"));
+                return;
+            } }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no hit arrived");
+    }
+
+    #[tokio::test]
+    async fn search_through_a_g1_ultrapeer() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut b = vec![0u8; 4096];
+            let n = s.read(&mut b).await.unwrap();
+            assert!(!String::from_utf8_lossy(&b[..n]).contains("gnutella2"));
+            s.write_all(b"GNUTELLA/0.6 200 OK\r\nUser-Agent: FakeUP\r\n\r\n").await.unwrap();
+            let mut got = vec![];
+            s.write_all(&g1::Msg { guid: [7; 16], kind: g1::PING, ttl: 1, hops: 0, payload: vec![] }.encode()).await.unwrap();
+            let mut pong_seen = false;
+            let q = loop {
+                let n = s.read(&mut b).await.unwrap();
+                got.extend(&b[..n]);
+                if let Some(i) = got.windows(4).position(|w| w == b"\r\n\r\n") { got.drain(..i + 4); }
+                let mut q = None;
+                while let Ok(Some((m, used))) = g1::Msg::decode(&got) {
+                    got.drain(..used);
+                    if m.kind == g1::PONG { pong_seen = true; }
+                    if m.kind == g1::QUERY { q = Some(m); }
+                }
+                if let Some(q) = q { break q; }
+            };
+            let mut p = vec![1u8, 0xCA, 0x18, 8, 8, 4, 4, 0, 0, 0, 0];
+            p.extend([3u32.to_le_bytes(), 42u32.to_le_bytes()].concat());
+            p.extend(b"hit.mkv\0\0GTKG\x02\x00\x00");
+            p.extend([9u8; 16]);
+            s.write_all(&g1::Msg { guid: q.guid, kind: g1::HIT, ttl: 3, hops: 1, payload: p }.encode()).await.unwrap();
+            pong_seen = pong_seen || { let n = s.read(&mut b).await.unwrap_or(0); g1::Msg::decode(&b[..n]).ok().flatten().is_some_and(|(m, _)| m.kind == g1::PONG) };
+            assert!(pong_seen);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+        let g = G2::g1();
+        let tx = g.connect_any(&Default::default(), vec![addr]).await.unwrap();
+        let guid = random_guid();
+        g.searches.lock().unwrap().insert(guid, ("hit".into(), vec![]));
+        tx.send(g1::query("hit", guid).encode()).await.unwrap();
+        for _ in 0..50 {
+            if let Some(r) = g.results(&hex(&guid)) { if r["hits"].as_array().unwrap().len() == 1 {
+                assert_eq!(r["hits"][0]["name"], "hit.mkv");
+                assert_eq!(r["hits"][0]["from"], "8.8.4.4:6346");
+                assert_eq!(r["hits"][0]["downloadable"], true); // no SHA-1, so /get/<index>/<name>
                 return;
             } }
             tokio::time::sleep(Duration::from_millis(50)).await;

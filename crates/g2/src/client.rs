@@ -16,6 +16,8 @@ pub struct Hit {
     pub firewalled: bool,
     /// An explicit download URL from /H/URL, if the node gave one.
     pub url: Option<String>,
+    /// Gnutella file index, for /get/<index>/<name> when there is no SHA-1.
+    pub index: Option<u32>,
 }
 
 impl Hit {
@@ -23,8 +25,11 @@ impl Hit {
     pub fn download_url(&self) -> Option<String> {
         if let Some(u) = &self.url { return Some(u.clone()); }
         if self.firewalled || self.addr.port() == 0 { return None; }
-        let urn = self.sha1.map(|h| format!("urn:sha1:{}", base32(&h)))?;
-        Some(format!("http://{}/uri-res/N2R?{urn}", self.addr))
+        match (self.sha1, self.index) {
+            (Some(h), _) => Some(format!("http://{}/uri-res/N2R?urn:sha1:{}", self.addr, base32(&h))),
+            (None, Some(i)) => Some(format!("http://{}/get/{i}/{}", self.addr, url_escape(&self.name))),
+            _ => None,
+        }
     }
 }
 
@@ -47,7 +52,7 @@ pub fn parse_qh2(p: &Packet) -> Option<([u8; 16], Vec<Hit>)> {
     }
     firewalled |= is_private(*addr.ip());
     let hits = p.children.iter().filter(|c| c.name == b"H").filter_map(|h| {
-        let mut hit = Hit { name: String::new(), size: None, sha1: None, addr, firewalled, url: None };
+        let mut hit = Hit { name: String::new(), size: None, sha1: None, addr, firewalled, url: None, index: None };
         for c in &h.children {
             let b = &c.payload;
             match c.name.as_slice() {
@@ -77,6 +82,10 @@ pub fn parse_qh2(p: &Packet) -> Option<([u8; 16], Vec<Hit>)> {
     Some((guid, hits))
 }
 
+fn url_escape(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 fn is_private(ip: Ipv4Addr) -> bool { ip.is_private() || ip.is_loopback() || ip.is_unspecified() || ip.is_link_local() }
 
 /// RFC 4648 base32 without padding, as Gnutella URNs use.
@@ -93,8 +102,10 @@ pub fn base32(data: &[u8]) -> String {
 }
 
 /// Connects as a leaf: the G2 handshake, then the packet stream. Returns bytes already read past the headers.
-pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, user_agent: &str) -> Result<(Vec<u8>, String), String> {
-    let hello = format!("GNUTELLA CONNECT/0.6\r\nUser-Agent: {user_agent}\r\nAccept: application/x-gnutella2\r\nX-Hub: False\r\nX-Ultrapeer: False\r\n\r\n");
+/// `g2` false makes it a plain Gnutella (G1) leaf handshake.
+pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, user_agent: &str, g2: bool) -> Result<(Vec<u8>, String), String> {
+    let accept = if g2 { "Accept: application/x-gnutella2\r\nX-Hub: False\r\n" } else { "" };
+    let hello = format!("GNUTELLA CONNECT/0.6\r\nUser-Agent: {user_agent}\r\n{accept}X-Ultrapeer: False\r\n\r\n");
     s.write_all(hello.as_bytes()).await.map_err(|e| e.to_string())?;
     let mut buf = vec![];
     let end = loop {
@@ -108,8 +119,9 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, user_agent:
     let head = String::from_utf8_lossy(&buf[..end]).to_string();
     let first = head.lines().next().unwrap_or("");
     if !first.contains(" 200") { return Err(format!("hub refused: {first}")); }
-    if !head.to_lowercase().contains("application/x-gnutella2") { return Err("not a G2 hub".into()); }
-    s.write_all(b"GNUTELLA/0.6 200 OK\r\nContent-Type: application/x-gnutella2\r\nX-Hub: False\r\n\r\n").await.map_err(|e| e.to_string())?;
+    if head.to_lowercase().contains("application/x-gnutella2") != g2 { return Err("wrong network".into()); }
+    let ok: &[u8] = if g2 { b"GNUTELLA/0.6 200 OK\r\nContent-Type: application/x-gnutella2\r\nX-Hub: False\r\n\r\n" } else { b"GNUTELLA/0.6 200 OK\r\n\r\n" };
+    s.write_all(ok).await.map_err(|e| e.to_string())?;
     let agent = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("user-agent")).map(|(_, v)| v.trim().to_string())).unwrap_or_default();
     Ok((buf.split_off(end), agent))
 }
