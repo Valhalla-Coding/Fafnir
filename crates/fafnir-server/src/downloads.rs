@@ -8,6 +8,7 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Where a download's pieces go: `.part` in `incomplete`, the finished file wherever `settings` routes it.
+#[derive(Clone, Debug)]
 pub struct Target { pub incomplete: PathBuf, pub root: PathBuf, pub settings: crate::settings::Settings, pub sha1: Option<[u8; 20]> }
 
 impl Target {
@@ -36,11 +37,15 @@ impl Limiter {
 }
 
 /// How a download reaches the server. Callers pick this only after the connection guard has passed.
+#[derive(Clone)]
 pub enum Via { Http(reqwest::Client), Ftp }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "state", content = "error", rename_all = "lowercase")]
-pub enum State { Running, Done, Failed(String), Cancelled }
+pub enum State { Running, Done, Failed(String), Cancelled, /** failed, tries again shortly */ Retrying(String) }
+
+/// Pause between automatic tries; Gnutella hosts answer 503 while all their upload slots are busy.
+const RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 50 } else { 60_000 });
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Download {
@@ -51,8 +56,16 @@ pub struct Download {
     pub done: u64,
     #[serde(flatten)]
     pub state: State,
+    /// Failed tries so far.
+    pub tries: u32,
+    /// The finished file, relative to the download root.
+    pub path: Option<String>,
     #[serde(skip)]
     cancel: Arc<AtomicBool>,
+    #[serde(skip)]
+    target: Option<Target>,
+    #[serde(skip)]
+    ended: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -63,6 +76,35 @@ impl Downloads {
 
     pub fn cancel(&self, id: u64) -> bool {
         self.list.lock().unwrap().iter().find(|d| d.id == id).map(|d| d.cancel.store(true, Ordering::Relaxed)).is_some()
+    }
+
+    /// Takes a finished, failed or cancelled download off the list. Files on disk are left alone.
+    pub fn remove(&self, id: u64) -> bool {
+        let mut l = self.list.lock().unwrap();
+        let n = l.len();
+        l.retain(|d| d.id != id || matches!(d.state, State::Running | State::Retrying(_)));
+        l.len() < n
+    }
+
+    /// Forgets failed downloads that ended more than `hours` ago (0 = keep them).
+    pub fn forget_failed(&self, hours: u32) {
+        if hours == 0 { return; }
+        let max = std::time::Duration::from_secs(hours as u64 * 3600);
+        self.list.lock().unwrap().retain(|d| !matches!(d.state, State::Failed(_)) || d.ended.is_none_or(|t| t.elapsed() < max));
+    }
+
+    /// URL and target of a failed or cancelled download, so the caller can pass the connection guard again before `retry`.
+    pub fn retry_info(&self, id: u64) -> Option<(reqwest::Url, Target)> {
+        let l = self.list.lock().unwrap();
+        let d = l.iter().find(|d| d.id == id && matches!(d.state, State::Failed(_) | State::Cancelled))?;
+        Some((d.url.parse().ok()?, d.target.clone()?))
+    }
+
+    pub fn retry(self: &Arc<Self>, id: u64, via: Via, url: reqwest::Url, target: Target, limit: Arc<Limiter>) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.update(id, |d| { d.state = State::Running; d.tries = 0; d.ended = None; d.cancel = cancel.clone(); });
+        let name = self.list.lock().unwrap().iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default();
+        self.spawn(id, via, url, name, target, cancel, limit);
     }
 
     fn update(&self, id: u64, f: impl FnOnce(&mut Download)) {
@@ -76,21 +118,40 @@ impl Downloads {
         let id = { let mut n = self.next.lock().unwrap(); *n += 1; *n };
         let name = name.map(clean_name).unwrap_or_else(|| file_name(&url));
         let cancel = Arc::new(AtomicBool::new(false));
-        self.list.lock().unwrap().push(Download { id, url: url.to_string(), name: name.clone(), size: None, done: 0, state: State::Running, cancel: cancel.clone() });
+        self.list.lock().unwrap().push(Download { id, url: url.to_string(), name: name.clone(), size: None, done: 0, state: State::Running, tries: 0, path: None, cancel: cancel.clone(), target: Some(target.clone()), ended: None });
+        self.spawn(id, via, url, name, target, cancel, limit);
+        id
+    }
+
+    /// Runs one download, trying again up to `settings.retries` times after a failure.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn(self: &Arc<Self>, id: u64, via: Via, url: reqwest::Url, name: String, target: Target, cancel: Arc<AtomicBool>, limit: Arc<Limiter>) {
         let me = self.clone();
         tokio::spawn(async move {
-            let res = match via {
-                Via::Http(client) => fetch(&me, id, &client, url, &target, &name, &cancel, &limit).await,
-                Via::Ftp => fetch_ftp(&me, id, &url, &target, &name, &cancel, &limit).await,
+            let mut tries = 0;
+            let state = loop {
+                let res = match &via {
+                    Via::Http(client) => fetch(&me, id, client, url.clone(), &target, &name, &cancel, &limit).await,
+                    Via::Ftp => fetch_ftp(&me, id, &url, &target, &name, &cancel, &limit).await,
+                };
+                match res {
+                    Ok(true) => break State::Done,
+                    Ok(false) => break State::Cancelled,
+                    Err(e) => {
+                        tries += 1;
+                        me.update(id, |d| d.tries = tries);
+                        // a bad hash can't get better by asking again
+                        if tries > target.settings.retries || e.contains("SHA-1") { break State::Failed(e); }
+                        me.update(id, |d| d.state = State::Retrying(e));
+                        let until = tokio::time::Instant::now() + RETRY_WAIT;
+                        while tokio::time::Instant::now() < until && !cancel.load(Ordering::Relaxed) { tokio::time::sleep(std::time::Duration::from_millis(250)).await; }
+                        if cancel.load(Ordering::Relaxed) { break State::Cancelled; }
+                        me.update(id, |d| d.state = State::Running);
+                    }
+                }
             };
-            let state = match res {
-                Ok(true) => State::Done,
-                Ok(false) => State::Cancelled,
-                Err(e) => State::Failed(e),
-            };
-            me.update(id, |d| d.state = state);
+            me.update(id, |d| { d.state = state; d.ended = Some(std::time::Instant::now()); });
         });
-        id
     }
 }
 
@@ -142,7 +203,8 @@ async fn finish(dl: &Downloads, id: u64, mut file: tokio::fs::File, part: &Path,
         tokio::fs::copy(part, &dest).await.map_err(|e| format!("can't finish the file: {e}"))?;
         tokio::fs::remove_file(part).await.map_err(|e| format!("can't remove {}: {e}", part.display()))?;
     }
-    dl.update(id, |d| d.name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let rel = dest.strip_prefix(&t.root).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
+    dl.update(id, |d| { d.name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned(); d.path = rel; });
     Ok(true)
 }
 
@@ -279,7 +341,7 @@ mod tests {
     async fn wait(dl: &Arc<Downloads>, id: u64) -> Download {
         for _ in 0..100 {
             let d = dl.list().into_iter().find(|d| d.id == id).unwrap();
-            if d.state != State::Running { return d; }
+            if !matches!(d.state, State::Running | State::Retrying(_)) { return d; }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         panic!("download never finished");
@@ -295,6 +357,30 @@ mod tests {
         let id = dl.start(Via::Http(reqwest::Client::new()), url.parse().unwrap(), None, target, Arc::default());
         assert!(matches!(wait(&dl, id).await.state, State::Failed(_)));
         assert!(!dir.join("movie.mkv.part").exists() && !dir.join("Fafnir/movie.mkv").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn retries_a_busy_host() {
+        use tokio::io::AsyncReadExt;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            for n in 0.. {
+                let (mut s, _) = l.accept().await.unwrap();
+                let _ = s.read(&mut [0; 4096]).await;
+                let r: &[u8] = if n < 2 { b"HTTP/1.1 503 Busy\r\ncontent-length: 0\r\nconnection: close\r\n\r\n" } else { b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok" };
+                s.write_all(r).await.unwrap();
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("fafnir_retry_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dl = Arc::new(Downloads::default());
+        let target = Target { incomplete: dir.clone(), root: dir.clone(), settings: Default::default(), sha1: None };
+        let id = dl.start(Via::Http(reqwest::Client::new()), format!("http://{addr}/a.txt").parse().unwrap(), None, target, Arc::default());
+        let d = wait(&dl, id).await;
+        assert_eq!((d.state, d.tries, d.path.as_deref()), (State::Done, 2, Some("Fafnir/a.txt")));
+        assert!(dl.remove(id) && dl.list().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

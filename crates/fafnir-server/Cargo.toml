@@ -12,6 +12,8 @@ tokio-socks = "0.5"
 g2 = { path = "../g2" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tower-http = { version = "0.6", features = ["fs"] }
+tower = { version = "0.5", features = ["util"] }
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls", "disable-upload"] }
 suppaftp = { version = "13.1", features = ["tokio"] }
 framefinder-core = { path = "../framefinder-core" }

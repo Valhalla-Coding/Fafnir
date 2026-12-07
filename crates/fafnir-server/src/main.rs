@@ -71,6 +71,10 @@ async fn main() {
         .route("/api/log", get(|| async { Json(json!(vpn::entries())) }))
         .route("/api/downloads", get(list_downloads).post(add_download))
         .route("/api/downloads/{id}/cancel", post(cancel_download))
+        .route("/api/downloads/{id}/retry", post(retry_download))
+        .route("/api/downloads/{id}", delete(remove_download))
+        .route("/api/library", get(library))
+        .route("/api/library/file", get(library_file))
         .route("/api/torrents", get(list_torrents).post(add_torrent_link))
         .route("/api/torrents/file", post(add_torrent_file))
         .route("/api/torrents/{id}", delete(remove_torrent))
@@ -327,23 +331,92 @@ async fn reconnect(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 async fn list_downloads(State(app): State<Arc<App>>) -> Json<Value> {
+    let hours = app.settings.lock().unwrap().forget_failed_hours;
+    app.downloads.forget_failed(hours);
     Json(json!(app.downloads.list()))
 }
 
 #[derive(Deserialize)]
 struct AddDownload { url: String }
 
+/// The connection guard for one download link.
+async fn via_for(app: &App, url: &reqwest::Url) -> Result<downloads::Via, (StatusCode, String)> {
+    Ok(match url.scheme() {
+        "http" | "https" => downloads::Via::Http(guarded_client(app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?),
+        // FTP opens its own connections, which can't be routed through a proxy, so it is VPN-only like BitTorrent.
+        "ftp" => { torrent_guard(app).await?; downloads::Via::Ftp }
+        _ => return Err(bad("use an http, https or ftp link")),
+    })
+}
+
 async fn add_download(State(app): State<Arc<App>>, Json(req): Json<AddDownload>) -> Res {
     let url: reqwest::Url = req.url.trim().parse().map_err(|_| bad("not a valid link"))?;
-    let via = match url.scheme() {
-        "http" | "https" => downloads::Via::Http(guarded_client(&app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?),
-        // FTP opens its own connections, which can't be routed through a proxy, so it is VPN-only like BitTorrent.
-        "ftp" => { torrent_guard(&app).await?; downloads::Via::Ftp }
-        _ => return Err(bad("use an http, https or ftp link")),
-    };
+    let via = via_for(&app, &url).await?;
     let settings = app.settings.lock().unwrap().clone();
     let target = downloads::Target { incomplete: settings.incomplete_path(&app.download_root), root: app.download_root.clone(), settings, sha1: None };
     Ok(Json(json!({ "id": app.downloads.start(via, url, None, target, app.limiter.clone()) })))
+}
+
+async fn retry_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>) -> Res {
+    let (url, mut target) = app.downloads.retry_info(id).ok_or((StatusCode::NOT_FOUND, "nothing to retry".into()))?;
+    let via = via_for(&app, &url).await?;
+    target.settings.retries = app.settings.lock().unwrap().retries;
+    app.downloads.retry(id, via, url, target, app.limiter.clone());
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn remove_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>) -> StatusCode {
+    if app.downloads.remove(id) { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
+}
+
+// ---------- Library ----------
+
+/// Finished files in the download folder and the category folders, newest first.
+async fn library(State(app): State<Arc<App>>) -> Res {
+    let s = app.settings.lock().unwrap().clone();
+    let root = app.download_root.clone();
+    let mut dirs = vec![s.download_path(&root)];
+    dirs.extend(s.category_dirs.values().filter_map(|d| settings::safe_subdir(d)).map(|d| root.join(d)));
+    let files = tokio::task::spawn_blocking(move || {
+        let mut out = std::collections::BTreeMap::new();
+        for d in dirs { walk(&root, &d, 0, &mut out); }
+        let mut v: Vec<Value> = out.into_values().collect();
+        v.sort_by_key(|f| std::cmp::Reverse(f["modified"].as_u64()));
+        v
+    }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!(files)))
+}
+
+// shortcut: walks the disk on every request, capped at 5000 files 6 folders deep; index it if libraries get big.
+fn walk(root: &std::path::Path, dir: &std::path::Path, depth: u32, out: &mut std::collections::BTreeMap<PathBuf, Value>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        if out.len() >= 5000 { return; }
+        let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        let Ok(meta) = e.metadata() else { continue };
+        if name.starts_with('.') { continue; }
+        if meta.is_dir() { if depth < 6 { walk(root, &path, depth + 1, out); } continue; }
+        if name.ends_with(".part") || !meta.is_file() { continue; }
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+        out.insert(path, json!({ "path": rel, "name": name, "size": meta.len(), "modified": modified, "category": settings::category(&name).unwrap_or("other") }));
+    }
+}
+
+#[derive(Deserialize)]
+struct FileQuery { path: String }
+
+/// Opens a finished file in the browser (with Range, so video can seek). Only inside the download root.
+async fn library_file(State(app): State<Arc<App>>, Query(q): Query<FileQuery>, req: axum::extract::Request) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use tower::ServiceExt;
+    let Some(rel) = settings::safe_subdir(&q.path).filter(|p| !p.as_os_str().is_empty()) else { return bad("not a file inside the download root").into_response() };
+    let path = app.download_root.join(rel);
+    if path.extension().is_some_and(|e| e == "part") || !path.is_file() { return (StatusCode::NOT_FOUND, "no such file").into_response(); }
+    match tower_http::services::ServeFile::new(path).oneshot(req).await {
+        Ok(r) => r.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 async fn cancel_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>) -> StatusCode {

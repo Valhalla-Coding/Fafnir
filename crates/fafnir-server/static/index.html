@@ -96,6 +96,11 @@ legend{font-weight:600;padding:0;margin-bottom:4px}
 .tb .r{text-align:right}.tb .nm{max-width:420px;overflow:hidden;text-overflow:ellipsis;font-weight:500}
 .tb input{width:16px;height:16px}
 .hb{border:0;background:none;padding:9px 0;cursor:pointer;white-space:nowrap;color:inherit}.hb:hover{color:var(--ink)}
+.linkbtn{border:0;background:none;color:var(--link);cursor:pointer;font-size:12px;padding:2px 4px;border-radius:4px}.linkbtn:hover{background:var(--hover)}
+.legend{display:flex;align-items:center;gap:6px;font-weight:600;margin-bottom:4px}.legend span{flex:1}
+.tb a{color:inherit;text-decoration:none}.tb a:hover{color:var(--link);text-decoration:underline}
+.acts{display:flex;gap:6px;justify-content:flex-end}
+.colgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:14px 20px}
 .empty{padding:28px;text-align:center;color:var(--muted);font-size:14px}
 .bar{width:120px;height:8px;background:var(--line-soft);border-radius:4px;overflow:hidden}
 .bar i{display:block;height:8px;background:var(--accent)}
@@ -205,11 +210,11 @@ dialog::backdrop{background:var(--scrim)}
         <span id="fchips" class="row"></span>
         <div class="pop" role="dialog" aria-label="Search filters" id="fpop" hidden>
           <div class="fgrid">
-            <fieldset><legend>Networks</legend>
+            <fieldset><legend class="vh">Networks</legend><div class="legend"><span aria-hidden="true">Networks</span><button type="button" class="linkbtn" data-fall="fnet" data-on="1" aria-label="Tick all networks">All</button><button type="button" class="linkbtn" data-fall="fnet" data-on="" aria-label="Untick all networks">None</button></div>
               <label class="check"><input type="checkbox" data-fnet="g2">Gnutella2</label>
               <label class="check"><input type="checkbox" data-fnet="g1">Gnutella</label>
             </fieldset>
-            <fieldset><legend>File types</legend><div id="ftypes"></div></fieldset>
+            <fieldset><legend class="vh">File types</legend><div class="legend"><span aria-hidden="true">File types</span><button type="button" class="linkbtn" data-fall="ftype" data-on="1" aria-label="Tick all file types">All</button><button type="button" class="linkbtn" data-fall="ftype" data-on="" aria-label="Untick all file types">None</button></div><div id="ftypes"></div></fieldset>
             <fieldset><legend>Size, MB</legend>
               <div class="pair"><label for="fmin">At least</label><label for="fmax">At most</label>
                 <input id="fmin" class="f mono" inputmode="numeric" placeholder="0"><input id="fmax" class="f mono" inputmode="numeric" placeholder="no limit"></div>
@@ -247,16 +252,26 @@ dialog::backdrop{background:var(--scrim)}
     </form>
     <div style="display:flex;flex-direction:column;gap:8px">
       <button class="group" aria-expanded="true" data-group="active"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>Active <span class="mono muted" id="acount">0</span></button>
-      <div class="grid" id="g-active"><table class="tb"><thead><tr><th>Name</th><th class="r">Size</th><th>Progress</th><th class="r">Speed</th><th>Network</th><th>State</th><th></th></tr></thead><tbody id="arows"></tbody></table><p class="empty" id="aempty">Nothing downloading.</p></div>
+      <div class="grid" id="g-active"><table class="tb"><thead><tr id="ahead"></tr></thead><tbody id="arows"></tbody></table><p class="empty" id="aempty">Nothing downloading.</p></div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px" id="failwrap">
+      <div class="row"><button class="group" aria-expanded="true" data-group="failed"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>Failed <span class="mono muted" id="fcount">0</span></button>
+        <span class="grow"></span><button class="btn quiet" data-act="retryall">Retry all</button><button class="btn quiet" data-act="clearfailed">Clear list</button></div>
+      <div class="grid" id="g-failed"><table class="tb"><thead><tr id="fhead"></tr></thead><tbody id="frows"></tbody></table></div>
     </div>
     <div style="display:flex;flex-direction:column;gap:8px">
       <button class="group" aria-expanded="true" data-group="done"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>Completed <span class="mono muted" id="ccount">0</span></button>
-      <div class="grid" id="g-done"><table class="tb"><thead><tr><th>Name</th><th class="r">Size</th><th>Network</th><th>State</th><th></th></tr></thead><tbody id="crows"></tbody></table><p class="empty" id="cempty">Nothing finished yet.</p></div>
+      <div class="grid" id="g-done"><table class="tb"><thead><tr id="chead"></tr></thead><tbody id="crows"></tbody></table><p class="empty" id="cempty">Nothing finished yet.</p></div>
     </div>
+    <p class="muted">Finished files open from their name, and stay in the Library after you clear them from these lists.</p>
   </section>
 
   <!-- NOT BUILT YET -->
-  <section data-view="library" hidden><h1>Library</h1><p class="card">Your finished files, sorted by type, arrive with the media preview in a later step. Until then they are in the download folder.</p></section>
+  <section data-view="library" style="display:flex;flex-direction:column;gap:14px" hidden>
+    <div class="row" style="align-items:end;gap:12px"><h1 style="flex:1 1 300px">Library</h1><span class="muted" id="libnote"></span></div>
+    <div class="row"><div class="t2" id="libcats"></div><span class="grow"></span><label for="libq" class="vh">Filter by name</label><input id="libq" class="f" type="search" placeholder="Filter by name" style="flex:0 1 260px"></div>
+    <div class="grid" style="max-height:none"><table class="tb"><thead><tr id="lhead"></tr></thead><tbody id="lrows"></tbody></table><p class="empty" id="lempty">No finished files yet.</p></div>
+  </section>
   <section data-view="media" hidden><h1>Media preview</h1><p class="card">Frame-by-frame preview, "Add Frame to FrameFinder" and "Scan and delete" arrive in a later step.</p></section>
   <section data-view="frame" hidden><h1>Framefinder</h1><p class="card">Matching finished videos against reference frames ("skip every x frames") arrives in the next step.</p></section>
 
@@ -320,8 +335,18 @@ dialog::backdrop{background:var(--scrim)}
     <form class="card" data-pane="general/transfers" id="xferform">
       <div style="display:grid;grid-template-columns:minmax(0,1fr) 160px;gap:10px 16px;align-items:center">
         <label for="limit">Download speed limit, KiB/s (0 = no limit)</label><input id="limit" class="f mono" type="number" min="0">
+        <label for="retries">Keep trying a failed download, times (a minute apart)</label><input id="retries" class="f mono" type="number" min="0" max="100">
+        <label for="forget">Remove failed downloads from the list after, hours (0 = keep them)</label><input id="forget" class="f mono" type="number" min="0">
       </div>
       <div class="muted">Applies to every download, BitTorrent included. Finished files are always checked against their hash when the source gives one.</div>
+      <button class="btn primary" style="align-self:flex-start">Save</button>
+    </form>
+
+    <form class="card" data-pane="general/display" id="dispform">
+      <label class="check"><input type="checkbox" id="showadd">Show the link and .torrent bar on Downloads</label>
+      <div style="font-weight:600">Columns</div>
+      <div class="muted">Name is always shown. Untick a column to hide it.</div>
+      <div class="colgrid" id="colpick"></div>
       <button class="btn primary" style="align-self:flex-start">Save</button>
     </form>
 
@@ -399,14 +424,28 @@ let toastT;
 const say = (t, ok = true) => { const e = $('#toast'); e.textContent = t; e.className = 'toast' + (ok ? '' : ' bad'); e.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => e.hidden = true, ok ? 3500 : 8000); };
 const run = (p, ok) => p.then(r => { if (ok) say(ok); return r; }).catch(e => { say(e.message, false); });
 
+// ---------- columns (Settings › General › Display hides them) ----------
+const LISTS = {
+  search: ['Search results', [['size', 'Size', 'r'], ['type', 'Type'], ['net', 'Network'], ['from', 'Source'], ['status', 'Status']]],
+  active: ['Active downloads', [['size', 'Size', 'r'], ['progress', 'Progress'], ['speed', 'Speed', 'r'], ['net', 'Network'], ['state', 'State']]],
+  failed: ['Failed downloads', [['size', 'Size', 'r'], ['net', 'Network'], ['error', 'Reason'], ['tries', 'Tries', 'r']]],
+  done: ['Completed downloads', [['size', 'Size', 'r'], ['net', 'Network'], ['state', 'State']]],
+  library: ['Library', [['type', 'Type'], ['size', 'Size', 'r'], ['added', 'Added'], ['folder', 'Folder']]],
+};
+const ui = () => settings?.ui || {};
+const shown = list => LISTS[list][1].filter(([k]) => !(ui().hidden?.[list] || []).includes(k));
+const head = (list, extra = '') => `<th>Name</th>` + shown(list).map(([, l, c]) => `<th class="${c || ''}">${l}</th>`).join('') + extra;
+const cells = (list, row) => shown(list).map(([k, , c]) => `<td class="${c || ''}">${row[k] ?? ''}</td>`).join('');
+
 // ---------- views ----------
 let view = 'search', t1 = 'general', t2 = { general: 'folders', connection: 'provider', sharing: 'folders' };
-const T2 = { general: [['folders', 'Folders'], ['transfers', 'Transfers']], connection: [['provider', 'VPN and proxy']], sharing: [['folders', 'Shared folders']] };
+const T2 = { general: [['folders', 'Folders'], ['transfers', 'Transfers'], ['display', 'Display']], connection: [['provider', 'VPN and proxy']], sharing: [['folders', 'Shared folders']] };
 function go(v, tab) {
   view = v; if (tab) t1 = tab;
   $$('[data-view]').forEach(s => s.hidden = s.dataset.view !== v);
   $$('.nav').forEach(b => b.dataset.go === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (v === 'settings') drawSettingsTabs();
+  if (v === 'library') library();
   location.hash = v;
 }
 function drawSettingsTabs() {
@@ -461,7 +500,9 @@ async function loadSettings() {
   const r = await api('/api/settings');
   settings = r.settings; cats = r.categories; hasPassword = r.has_password;
   $('#dldir').value = settings.download_dir; $('#incdir').value = settings.incomplete_dir;
-  $('#limit').value = settings.download_limit_kib;
+  $('#limit').value = settings.download_limit_kib; $('#retries').value = settings.retries; $('#forget').value = settings.forget_failed_hours;
+  $('#addform').hidden = ui().hide_add; $('#showadd').checked = !ui().hide_add;
+  $('#colpick').innerHTML = Object.entries(LISTS).map(([list, [title, cols]]) => `<fieldset><legend>${title}</legend>` + cols.map(([k, l]) => `<label class="check"><input type="checkbox" data-col="${list}:${k}" ${(ui().hidden?.[list] || []).includes(k) ? '' : 'checked'}>${l}</label>`).join('') + '</fieldset>').join('');
   const anyCat = Object.values(settings.category_dirs).some(v => v);
   $('#caton').checked = anyCat; $('#cats').hidden = !anyCat;
   $('#cats').innerHTML = cats.map(([c]) => `<label for="cat-${c}">${c[0].toUpperCase() + c.slice(1)}</label><input id="cat-${c}" class="f mono" data-cat="${c}" value="${esc(settings.category_dirs[c] || '')}" placeholder="(download folder)"><button type="button" class="btn" data-browse="cat-${c}">Browse</button>`).join('');
@@ -552,7 +593,7 @@ function visible(t) {
   const val = h => k === 'size' ? h.size || 0 : k === 'type' ? typeOf(h.name) : k === 'net' ? NETS[h.net] : k === 'status' ? (h.downloadable ? 0 : 1) : k === 'from' ? h.from : h.name.toLowerCase();
   return rows.sort((a, b) => (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * d);
 }
-const COLS = [['name', 'Name'], ['size', 'Size', 'r'], ['type', 'Type'], ['net', 'Network'], ['from', 'Source'], ['status', 'Status']];
+const COLS = () => [['name', 'Name'], ...shown('search')];
 function drawSearch() {
   $('#tabs').innerHTML = tabs.map((t, i) => `<div class="tab${i === cur ? ' on' : ''}"><button role="tab" class="pick" aria-selected="${i === cur}" data-tabpick="${i}">${esc(t.q || 'New search')} <span class="mono muted">${t.q ? visible(t).length : ''}</span></button><button class="x" aria-label="Close search ${esc(t.q || 'New search')}" data-tabclose="${i}">×</button></div>`).join('')
     + `<button class="newtab" data-act="newtab">+ New search</button>`;
@@ -581,9 +622,9 @@ function drawResults() {
   const t = tab(); if (!t) return;
   const rows = visible(t);
   $('#shead').innerHTML = `<th style="width:32px"><input type="checkbox" aria-label="Select all" data-act="selall" ${rows.length && rows.every(h => t.sel.has(h.key)) ? 'checked' : ''}></th>`
-    + COLS.map(([k, l, c]) => `<th class="${c || ''}" aria-sort="${t.sort[0] === k ? (t.sort[1] > 0 ? 'ascending' : 'descending') : 'none'}"><button class="hb" data-sort="${k}">${l}${t.sort[0] === k ? (t.sort[1] > 0 ? ' ▲' : ' ▼') : ''}</button></th>`).join('');
+    + COLS().map(([k, l, c]) => `<th class="${c || ''}" aria-sort="${t.sort[0] === k ? (t.sort[1] > 0 ? 'ascending' : 'descending') : 'none'}"><button class="hb" data-sort="${k}">${l}${t.sort[0] === k ? (t.sort[1] > 0 ? ' ▲' : ' ▼') : ''}</button></th>`).join('');
   $('#srows').innerHTML = rows.map(h => `<tr data-key="${h.key}" aria-selected="${t.sel.has(h.key)}"><td><input type="checkbox" aria-label="Select ${esc(h.name)}" data-check="${h.key}" ${t.sel.has(h.key) ? 'checked' : ''}></td>
-    <td class="nm" title="${esc(h.name)}">${esc(h.name)}</td><td class="r mono">${size(h.size)}</td><td>${typeOf(h.name)}</td><td>${NETS[h.net]}</td><td class="mono">${esc(h.from)}</td><td>${h.downloadable ? 'Ready' : '<span class="muted">Firewalled</span>'}</td></tr>`).join('');
+    <td class="nm" title="${esc(h.name)}">${esc(h.name)}</td>${cells('search', { size: `<span class="mono">${size(h.size)}</span>`, type: typeOf(h.name), net: NETS[h.net], from: `<span class="mono">${esc(h.from)}</span>`, status: h.downloadable ? 'Ready' : '<span class="muted" title="This host can only send by connecting to Fafnir, and Fafnir accepts no incoming connections.">Firewalled</span>' })}</tr>`).join('');
   $('#sempty').hidden = rows.length > 0;
   $('#sempty').textContent = t.q ? 'No results yet. They keep arriving for a minute or so.' : 'Nothing here yet.';
   const notes = Object.values(t.notes).filter(Boolean);
@@ -616,7 +657,7 @@ async function getHits(keys) {
   let ok = 0;
   for (const h of hits.filter(h => h.downloadable)) await api(`/api/${h.net}/download`, json('POST', { id: h.sid, i: h.i })).then(() => ok++).catch(e => say(e.message, false));
   if (ok) say(`${ok} download${ok > 1 ? 's' : ''} started.` + (fw ? ` ${fw} firewalled skipped.` : ''));
-  else if (fw) say('Firewalled sources can\'t be downloaded: Fafnir accepts no incoming connections.', false);
+  else if (fw) say('Firewalled hosts can only send by connecting to you, and Fafnir accepts no incoming connections. Pick a source marked Ready, or tick Hide firewalled hosts in Filters.', false);
   lists();
 }
 function select(key, e) {
@@ -631,7 +672,12 @@ function select(key, e) {
 }
 
 // ---------- downloads ----------
-let prev = {}, prevT = 0, open = { active: true, done: true };
+let prev = {}, prevT = 0, open = { active: true, failed: true, done: true }, failedIds = [];
+const ICON = {
+  x: '<path d="M6 6l12 12M18 6L6 18"/>', bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', retry: '<path d="M20 12a8 8 0 1 1-3-6.2M20 4v5h-5"/>',
+};
+const iconBtn = (kind, label, attr) => `<button class="icon${kind === 'retry' ? '' : ' del'}" aria-label="${esc(label)}" title="${esc(label.split(' ')[0])}" ${attr}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">${ICON[kind]}</svg></button>`;
+const fileLink = (i) => i.path ? `<a href="./api/library/file?path=${encodeURIComponent(i.path)}" target="_blank" rel="noopener" title="Open ${esc(i.name)}">${esc(i.name)}</a>` : esc(i.name);
 async function lists() {
   const [ds, ts] = await Promise.all([api('/api/downloads').catch(() => []), api('/api/torrents').catch(() => [])]);
   const now = Date.now(), dt = (now - prevT) / 1000;
@@ -639,19 +685,46 @@ async function lists() {
     const key = 'd' + d.id, sp = prev[key] != null && dt > 0 ? Math.max(0, (d.done - prev[key]) / dt) : 0;
     prev[key] = d.done;
     const net = d.url.startsWith('ftp') ? 'FTP' : /\/uri-res\/|\/get\/\d+\//.test(d.url) ? 'Gnutella' : 'HTTP';
-    return { kind: 'd', id: d.id, name: d.name, size: d.size, done: d.done, speed: d.state === 'running' ? sp : 0, net, active: d.state === 'running', state: d.state === 'done' ? 'Finished' : d.state === 'failed' ? 'Failed: ' + (d.error || '') : d.state === 'cancelled' ? 'Cancelled' : 'Downloading' };
-  }).reverse().concat(ts.map(t => ({ kind: 't', id: t.id, name: t.name, size: t.size, done: t.done, speed: (t.mbps || 0) * 1048576, net: 'BitTorrent', active: !t.finished, state: t.finished ? 'Finished' : t.error ? 'Failed: ' + t.error : t.state === 'live' ? 'Downloading' : t.state })));
+    const group = d.state === 'running' || d.state === 'retrying' ? 'active' : d.state === 'failed' ? 'failed' : 'done';
+    const state = d.state === 'done' ? 'Finished' : d.state === 'cancelled' ? 'Cancelled' : d.state === 'retrying' ? `Trying again soon (${d.tries} failed): ${d.error}` : 'Downloading';
+    return { kind: 'd', id: d.id, name: d.name, path: d.path, size: d.size, done: d.done, speed: d.state === 'running' ? sp : 0, net, group, state, error: d.error, tries: d.tries, cancelled: d.state === 'cancelled' };
+  }).reverse().concat(ts.map(t => ({ kind: 't', id: t.id, name: t.name, size: t.size, done: t.done, speed: (t.mbps || 0) * 1048576, net: 'BitTorrent', group: t.finished ? 'done' : t.error ? 'failed' : 'active', error: t.error, tries: '', state: t.finished ? 'Finished' : t.state === 'live' ? 'Downloading' : t.state })));
   prevT = now;
-  const act = items.filter(i => i.active), done = items.filter(i => !i.active);
-  $('#nav-count').textContent = act.length; $('#acount').textContent = act.length; $('#ccount').textContent = done.length;
+  const by = g => items.filter(i => i.group === g), act = by('active'), fail = by('failed'), done = by('done');
+  failedIds = fail.filter(i => i.kind === 'd').map(i => i.id);
+  $('#nav-count').textContent = act.length; $('#acount').textContent = act.length; $('#fcount').textContent = fail.length; $('#ccount').textContent = done.length;
   $('#rate').textContent = rate(act.reduce((s, i) => s + i.speed, 0));
   const pct = i => i.size ? Math.min(100, i.done / i.size * 100) : 0;
-  const del = i => i.kind === 't' ? `<button class="icon del" aria-label="Remove ${esc(i.name)}" title="Remove" data-tremove="${i.id}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>` : '';
-  $('#arows').innerHTML = act.map(i => `<tr><td class="nm" title="${esc(i.name)}">${esc(i.name)}</td><td class="r mono">${size(i.size)}</td><td><div class="bar"><i style="width:${pct(i)}%"></i></div></td><td class="r mono">${rate(i.speed)}</td><td>${i.net}</td><td>${esc(i.state)}</td>
-    <td>${i.kind === 'd' ? `<button class="icon del" aria-label="Cancel ${esc(i.name)}" title="Cancel" data-cancel="${i.id}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : del(i)}</td></tr>`).join('');
-  $('#crows').innerHTML = done.map(i => `<tr><td class="nm" title="${esc(i.name)}">${esc(i.name)}</td><td class="r mono">${size(i.size)}</td><td>${i.net}</td><td>${i.state.startsWith('Failed') ? `<span class="no">${esc(i.state)}</span>` : esc(i.state)}</td><td>${del(i)}</td></tr>`).join('');
-  $('#aempty').hidden = act.length > 0; $('#cempty').hidden = done.length > 0;
+  const remove = i => i.kind === 't' ? iconBtn('bin', `Remove ${i.name}`, `data-tremove="${i.id}"`) : iconBtn('bin', `Remove ${i.name} from the list`, `data-dremove="${i.id}"`);
+  const retry = i => i.kind === 'd' ? iconBtn('retry', `Retry ${i.name}`, `data-retry="${i.id}"`) : '';
+  const sizeCell = i => `<span class="mono">${size(i.size)}</span>`;
+  $('#ahead').innerHTML = head('active', '<th></th>'); $('#fhead').innerHTML = head('failed', '<th></th>'); $('#chead').innerHTML = head('done', '<th></th>');
+  $('#arows').innerHTML = act.map(i => `<tr><td class="nm" title="${esc(i.name)}">${esc(i.name)}</td>${cells('active', { size: sizeCell(i), progress: `<div class="bar"><i style="width:${pct(i)}%"></i></div>`, speed: `<span class="mono">${rate(i.speed)}</span>`, net: i.net, state: esc(i.state) })}
+    <td>${i.kind === 'd' ? iconBtn('x', `Cancel ${i.name}`, `data-cancel="${i.id}"`) : remove(i)}</td></tr>`).join('');
+  $('#frows').innerHTML = fail.map(i => `<tr><td class="nm" title="${esc(i.name)}">${esc(i.name)}</td>${cells('failed', { size: sizeCell(i), net: i.net, error: `<span class="no">${esc(i.error)}</span>`, tries: `<span class="mono">${i.tries}</span>` })}<td><div class="acts">${retry(i)}${remove(i)}</div></td></tr>`).join('');
+  $('#crows').innerHTML = done.map(i => `<tr><td class="nm" title="${esc(i.name)}">${fileLink(i)}</td>${cells('done', { size: sizeCell(i), net: i.net, state: esc(i.state) })}<td><div class="acts">${i.cancelled ? retry(i) : ''}${remove(i)}</div></td></tr>`).join('');
+  $('#aempty').hidden = act.length > 0; $('#cempty').hidden = done.length > 0; $('#failwrap').hidden = !fail.length;
 }
+
+// ---------- library ----------
+let lib = [], libCat = 'all';
+async function library() {
+  const r = await api('/api/library').catch(e => { say(e.message, false); return null; });
+  if (r) { lib = r; drawLibrary(); }
+}
+function drawLibrary() {
+  const counts = lib.reduce((m, f) => (m[f.category] = (m[f.category] || 0) + 1, m), {});
+  const catsShown = [['all', 'All', lib.length], ...cats.map(([c]) => [c, c[0].toUpperCase() + c.slice(1), counts[c] || 0]), ['other', 'Other', counts.other || 0]].filter(([k, , n]) => k === 'all' || n);
+  $('#libcats').innerHTML = catsShown.map(([k, l, n]) => `<button class="pill" data-libcat="${k}" aria-pressed="${libCat === k}">${l} <span class="mono">${n}</span></button>`).join('');
+  const q = $('#libq').value.trim().toLowerCase();
+  const rows = lib.filter(f => (libCat === 'all' || f.category === libCat) && (!q || f.name.toLowerCase().includes(q)));
+  $('#lhead').innerHTML = head('library');
+  $('#lrows').innerHTML = rows.map(f => `<tr><td class="nm" title="${esc(f.path)}">${fileLink(f)}</td>${cells('library', { type: f.category, size: `<span class="mono">${size(f.size)}</span>`, added: f.modified ? new Date(f.modified * 1000).toLocaleString() : '', folder: `<span class="mono">${esc(f.path.split('/').slice(0, -1).join('/') || '/')}</span>` })}</tr>`).join('');
+  $('#lempty').hidden = rows.length > 0;
+  $('#lempty').textContent = lib.length ? 'Nothing matches.' : 'No finished files yet.';
+  $('#libnote').textContent = 'Files in your download folder and category folders, newest first.';
+}
+$('#libq').oninput = drawLibrary;
 
 // ---------- events ----------
 document.addEventListener('click', e => {
@@ -667,12 +740,18 @@ document.addEventListener('click', e => {
   if (d.sort) { const t = tab(); t.sort = [d.sort, t.sort[0] === d.sort ? -t.sort[1] : 1]; drawResults(); }
   if (d.check) { e.stopPropagation(); select(d.check, e); }
   if (d.cancel) run(api(`/api/downloads/${d.cancel}/cancel`, { method: 'POST' })).then(lists);
+  if (d.retry) run(api(`/api/downloads/${d.retry}/retry`, { method: 'POST' }), 'Trying again.').then(lists);
+  if (d.dremove) run(api(`/api/downloads/${d.dremove}`, { method: 'DELETE' })).then(lists);
+  if (d.libcat) { libCat = d.libcat; drawLibrary(); }
+  if (d.fall) { $$(`[data-${d.fall}]`).forEach(c => c.checked = !!d.on); readFilters(); }
   if (d.tremove) run(api(`/api/torrents/${d.tremove}`, { method: 'DELETE' })).then(lists);
   if (d.group) { const o = open[d.group] = !open[d.group]; b.setAttribute('aria-expanded', o); $('#g-' + d.group).hidden = !o; }
   if (d.browse) { pickTarget = d.browse; browse($('#' + d.browse).value.trim()); $('#picker').showModal(); }
   if (d.dir !== undefined) browse(d.dir);
   switch (d.act) {
     case 'newtab': newTab(); break;
+    case 'retryall': Promise.all(failedIds.map(id => api(`/api/downloads/${id}/retry`, { method: 'POST' }).catch(() => null))).then(() => { say('Trying the failed downloads again.'); lists(); }); break;
+    case 'clearfailed': Promise.all(failedIds.map(id => api(`/api/downloads/${id}`, { method: 'DELETE' }).catch(() => null))).then(lists); break;
     case 'reconnect': run(api('/api/vpn/reconnect', { method: 'POST' }), 'Reconnecting. The log in Settings › Connection shows how it goes.').then(() => { drawLog(); setTimeout(status, 3000); }); break;
     case 'copylog': navigator.clipboard.writeText(logText).then(() => say('Log copied.'), () => say('The browser blocked the clipboard. Select the log and copy it by hand.', false)); break;
     case 'getsel': getHits([...tab().sel]); break;
@@ -698,15 +777,17 @@ $('#sgrid').addEventListener('keydown', e => {
 $('#sform').onsubmit = e => { e.preventDefault(); const q = $('#q').value.trim(); if (tab().q && tab().q !== q) newTab(); startSearch(q); };
 $('#fbtn').onclick = () => { const o = $('#fpop').hidden; $('#fpop').hidden = !o; $('#fbtn').setAttribute('aria-expanded', o); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#fpop').hidden) { $('#fpop').hidden = true; $('#fbtn').setAttribute('aria-expanded', false); $('#fbtn').focus(); } });
-$('#fpop').addEventListener('input', e => {
-  const f = tab().f, x = e.target;
-  if (x.dataset.fnet) f.nets = { ...f.nets, [x.dataset.fnet]: x.checked };
-  if (x.dataset.ftype) { const all = $$('[data-ftype]'); const on = all.filter(c => c.checked).map(c => c.dataset.ftype); f.types = on.length === all.length ? null : on; }
-  if (x.id === 'fmin') f.min = x.value.replace(/[^\d.]/g, '');
-  if (x.id === 'fmax') f.max = x.value.replace(/[^\d.]/g, '');
-  if (x.id === 'ffw') f.hideFw = x.checked;
+function readFilters() {
+  const f = tab().f, all = $$('[data-ftype]'), on = all.filter(c => c.checked).map(c => c.dataset.ftype);
+  f.nets = Object.fromEntries($$('[data-fnet]').map(c => [c.dataset.fnet, c.checked]));
+  f.types = on.length === all.length ? null : on;
+  f.min = $('#fmin').value.replace(/[^\d.]/g, ''); f.max = $('#fmax').value.replace(/[^\d.]/g, '');
+  f.hideFw = $('#ffw').checked;
   drawFilters(); drawResults();
-});
+}
+$('#fpop').addEventListener('input', readFilters);
+const closeFilters = () => { $('#fpop').hidden = true; $('#fbtn').setAttribute('aria-expanded', false); };
+document.addEventListener('pointerdown', e => { if (!$('#fpop').hidden && !e.target.closest('#fpop,#fbtn')) closeFilters(); });
 $('#addform').onsubmit = async e => {
   e.preventDefault(); const link = $('#addlink').value.trim();
   const p = link.startsWith('magnet:') || /\.torrent(\?|$)/i.test(link) ? api('/api/torrents', json('POST', { link })) : api('/api/downloads', json('POST', { url: link }));
@@ -720,7 +801,12 @@ $('#foldform').onsubmit = e => {
   if ($('#caton').checked) $$('[data-cat]').forEach(i => { if (i.value.trim()) cd[i.dataset.cat] = i.value.trim(); });
   save({ download_dir: $('#dldir').value.trim(), incomplete_dir: $('#incdir').value.trim(), category_dirs: cd }, 'Folders saved.');
 };
-$('#xferform').onsubmit = e => { e.preventDefault(); save({ download_limit_kib: Math.max(0, +$('#limit').value || 0) }, 'Speed limit saved.'); };
+$('#xferform').onsubmit = e => { e.preventDefault(); save({ download_limit_kib: Math.max(0, +$('#limit').value || 0), retries: Math.min(100, Math.max(0, +$('#retries').value || 0)), forget_failed_hours: Math.max(0, +$('#forget').value || 0) }, 'Transfers saved.'); };
+$('#dispform').onsubmit = e => {
+  e.preventDefault(); const hidden = {};
+  $$('[data-col]').forEach(c => { if (!c.checked) { const [l, k] = c.dataset.col.split(':'); (hidden[l] ||= []).push(k); } });
+  save({ ui: { ...ui(), hide_add: !$('#showadd').checked, hidden } }, 'Display saved.').then(() => { drawResults(); lists(); if (lib.length) drawLibrary(); });
+};
 $('#ptype').onchange = drawProxy; $('#pauth').onchange = drawProxy;
 $('#proxyform').onsubmit = e => {
   e.preventDefault(); const auth = $('#pauth').checked;

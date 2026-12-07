@@ -53,6 +53,12 @@ pub struct Settings {
     /// The proxy, which also runs inside the tunnel when both are set.
     pub mode: Mode,
     pub proxy: Proxy,
+    /// Extra tries after a download fails, a minute apart.
+    pub retries: u32,
+    /// Failed downloads leave the list after this many hours; 0 = they stay until removed.
+    pub forget_failed_hours: u32,
+    /// Page preferences (hidden columns, hidden add bar). Only the page reads them.
+    pub ui: serde_json::Value,
 }
 
 pub const CATEGORIES: &[(&str, &[&str])] = &[
@@ -71,7 +77,7 @@ pub fn category(file_name: &str) -> Option<&'static str> {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, openvpn_user: String::new(), openvpn_password: String::new(), mode: Mode::None, proxy: Proxy::default() }
+        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, openvpn_user: String::new(), openvpn_password: String::new(), mode: Mode::None, proxy: Proxy::default(), retries: 3, forget_failed_hours: 0, ui: serde_json::Value::Null }
     }
 }
 
@@ -101,6 +107,7 @@ impl Settings {
             if !CATEGORIES.iter().any(|(c, _)| c == cat) { return Err(format!("Unknown category {cat}")); }
             safe_subdir(dir).ok_or_else(|| format!("The {cat} folder must be a folder inside the download root"))?;
         }
+        if self.ui.to_string().len() > 16_384 { return Err("Page preferences are too big".into()); }
         if self.mode != Mode::None {
             if self.proxy.host.trim().is_empty() || self.proxy.host.contains(['/', ' ', '@']) {
                 return Err("Proxy host is missing or not a host name".into());
