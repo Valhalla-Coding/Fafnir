@@ -16,6 +16,7 @@ pub enum Mode {
 }
 
 /// gluetun's tunnel. With one set, nothing leaves Fafnir unless the tunnel is up (the kill switch).
+/// None with no proxy too: Fafnir connects directly, the user's explicit choice.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tunnel {
@@ -46,6 +47,9 @@ pub struct Settings {
     /// Total download speed limit in KiB/s; 0 = no limit.
     pub download_limit_kib: u32,
     pub vpn: Tunnel,
+    /// OpenVPN login, if the provider's .ovpn asks for one (auth-user-pass).
+    pub openvpn_user: String,
+    pub openvpn_password: String,
     /// The proxy, which also runs inside the tunnel when both are set.
     pub mode: Mode,
     pub proxy: Proxy,
@@ -67,7 +71,7 @@ pub fn category(file_name: &str) -> Option<&'static str> {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, mode: Mode::None, proxy: Proxy::default() }
+        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, openvpn_user: String::new(), openvpn_password: String::new(), mode: Mode::None, proxy: Proxy::default() }
     }
 }
 
@@ -96,9 +100,6 @@ impl Settings {
         for (cat, dir) in &self.category_dirs {
             if !CATEGORIES.iter().any(|(c, _)| c == cat) { return Err(format!("Unknown category {cat}")); }
             safe_subdir(dir).ok_or_else(|| format!("The {cat} folder must be a folder inside the download root"))?;
-        }
-        if self.vpn == Tunnel::None && self.mode == Mode::None {
-            return Err("Pick a VPN tunnel, a proxy or both: Fafnir never connects without one".into());
         }
         if self.mode != Mode::None {
             if self.proxy.host.trim().is_empty() || self.proxy.host.contains(['/', ' ', '@']) {
@@ -189,7 +190,7 @@ mod tests {
     #[test]
     fn validate_needs_a_proxy_host() {
         let mut s = Settings { mode: Mode::Http, ..Default::default() };
-        assert!(Settings { vpn: Tunnel::None, ..Default::default() }.validate().is_err()); // neither tunnel nor proxy
+        assert!(Settings { vpn: Tunnel::None, ..Default::default() }.validate().is_ok()); // direct, the user's choice
         let old: Settings = serde_json::from_str(r#"{"mode":"vpn"}"#).unwrap(); // settings.json from before the split
         assert_eq!((old.vpn, old.mode), (Tunnel::Wireguard, Mode::None));
         assert!(s.validate().is_err());

@@ -136,6 +136,10 @@ legend{font-weight:600;padding:0;margin-bottom:4px}
 .indent{padding-left:28px}
 .drop{border:2px dashed var(--line);border-radius:10px;padding:18px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .drop.over{border-color:var(--accent);background:var(--sel)}
+.log{list-style:none;margin:0;padding:0;max-height:260px;overflow:auto;font-size:12px;border:1px solid var(--line-soft);border-radius:8px}
+.log li{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:10px;padding:6px 10px;border-bottom:1px solid var(--line-soft)}
+.log li:last-child{border-bottom:0}.log time{color:var(--muted)}
+.log .lv{font-weight:600}.log .error .lv{color:var(--danger)}.log .warn .lv{color:var(--link)}.log .info .lv{color:var(--on)}
 .ok{color:var(--on);font-weight:600}.no{color:var(--danger);font-weight:600}
 
 dialog{border:0;border-radius:12px;padding:20px;width:min(560px,92vw);box-shadow:0 12px 32px var(--shadow)}
@@ -180,8 +184,9 @@ dialog::backdrop{background:var(--scrim)}
 
   <div class="banner" role="status" id="banner" hidden>
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M12 8v5M12 16v.5"/></svg>
-    <p>VPN is down, so the kill switch is holding all network traffic. Downloads resume when the tunnel is back.</p>
-    <button class="btn signal" data-act="reconnect">Reconnect VPN</button>
+    <p id="bantext">VPN is down, so the kill switch is holding all network traffic. Downloads resume when the tunnel is back.</p>
+    <button class="btn signal" data-act="reconnect" id="banbtn">Reconnect VPN</button>
+    <button class="btn signal" data-go="settings" data-tab="connection" id="banset">Connection settings</button>
   </div>
 
   <!-- SEARCH -->
@@ -335,7 +340,16 @@ dialog::backdrop{background:var(--scrim)}
           </div>
           <p class="muted" id="vhelp"></p>
         </div>
-        <p class="muted" id="notunnel" hidden>Without a tunnel, Fafnir only connects through the proxy below, and BitTorrent and FTP are off.</p>
+        <form id="ovpnlogin" style="display:flex;flex-direction:column;gap:8px" hidden>
+          <div class="pair"><label for="ouser">OpenVPN username (if the provider asks)</label><label for="opass">Password</label>
+            <input id="ouser" class="f" autocomplete="off"><input id="opass" class="f" type="password" autocomplete="new-password"></div>
+          <button class="btn" style="align-self:flex-start">Save login and reconnect</button>
+        </form>
+        <p class="muted" id="notunnel" hidden>Without a tunnel, Fafnir connects through the proxy below, or straight out if the proxy is None too. BitTorrent and FTP can't use a proxy, so they only run with a tunnel or with both set to None.</p>
+      </div>
+      <div class="card" id="logcard">
+        <div class="row"><div style="font-weight:600" class="grow">Connection log</div><button type="button" class="btn" data-act="copylog">Copy log</button></div>
+        <ol class="log mono" id="log" aria-live="polite"></ol>
       </div>
       <form class="card" id="proxyform">
         <div style="font-weight:600">Proxy server</div>
@@ -349,7 +363,7 @@ dialog::backdrop{background:var(--scrim)}
         <div class="pair indent"><label for="puser">Username</label><label for="ppass">Password</label>
           <input id="puser" class="f" autocomplete="off"><input id="ppass" class="f" type="password" autocomplete="new-password"></div>
         <div class="muted indent" id="pnote"></div>
-        <label class="check"><input type="checkbox" checked disabled>Use proxy for peer connections (G2 and Gnutella; BitTorrent and FTP only run in the tunnel)</label>
+        <label class="check"><input type="checkbox" checked disabled>Use proxy for peer connections (G2 and Gnutella; BitTorrent and FTP never go through a proxy)</label>
         <button class="btn primary" style="align-self:flex-start">Save</button>
       </form>
     </div>
@@ -408,15 +422,20 @@ async function status() {
   const tun = st.tunnel !== 'none', proxy = st.mode !== 'none';
   const held = tun && !st.tunnel_up;
   const name = { wireguard: 'WireGuard', openvpn: 'OpenVPN', none: 'none' }[st.tunnel];
-  $('#banner').hidden = !held;
+  const direct = !tun && !proxy, nogl = tun && !st.gluetun_ok;
+  $('#banner').hidden = !(held || direct);
+  $('#bantext').textContent = direct ? 'No VPN and no proxy: sites and peers see your real IP address.'
+    : nogl ? 'No VPN container is answering, so the kill switch holds all traffic. Running Fafnir on its own (cargo run) has no tunnel: pick None or a proxy, or start the Docker stack.'
+    : 'VPN is down, so the kill switch is holding all network traffic. Downloads resume when the tunnel is back.';
+  $('#banbtn').hidden = direct || nogl; $('#banset').hidden = !(direct || nogl);
   const chip = $('#vpn-chip');
-  chip.textContent = held ? 'VPN down, traffic held' : tun ? 'VPN protected' : proxy ? st.mode.toUpperCase() + ' proxy' : 'No connection set';
+  chip.textContent = nogl ? 'No VPN container, traffic held' : held ? 'VPN down, traffic held' : tun ? 'VPN protected' : proxy ? st.mode.toUpperCase() + ' proxy' : 'Direct, no VPN';
   chip.classList.toggle('bad', held || (!tun && !proxy));
-  $('#side-conn').textContent = held ? 'VPN down' : tun ? 'VPN on, ' + name : proxy ? 'Proxy only' : 'Not connected';
+  $('#side-conn').textContent = held ? 'VPN down' : tun ? 'VPN on, ' + name : proxy ? 'Proxy only' : 'Direct, no VPN';
   const p = $('#vpanel');
   p.className = 'vpnpanel' + (st.tunnel_up ? ' up' : held ? ' held' : '');
-  $('#vbig').textContent = st.tunnel_up ? 'Protected' : held ? 'Tunnel down' : 'No tunnel';
-  $('#vsub').textContent = st.tunnel_up ? 'Every connection leaves through the tunnel.' : held ? 'The kill switch is holding all traffic.' : proxy ? 'Traffic goes through the proxy only.' : 'Nothing connects until you pick a tunnel or a proxy.';
+  $('#vbig').textContent = st.tunnel_up ? 'Protected' : nogl ? 'No VPN container' : held ? 'Tunnel down' : direct ? 'Not protected' : 'No tunnel';
+  $('#vsub').textContent = st.tunnel_up ? 'Every connection leaves through the tunnel.' : held ? 'The kill switch is holding all traffic.' : proxy ? 'Traffic goes through the proxy only.' : 'Fafnir connects directly. Your real IP address is visible.';
   $('#vproto').textContent = tun ? name : 'none';
   $('#vip').textContent = st.vpn?.public_ip || '-';
   $('#vloc').textContent = [st.vpn?.city, st.vpn?.country].filter(Boolean).join(', ') || '-';
@@ -450,6 +469,7 @@ async function loadSettings() {
   $('#ptype').value = settings.mode; $('#phost').value = settings.proxy.host; $('#pport').value = settings.proxy.port || '';
   $('#puser').value = settings.proxy.user; $('#pauth').checked = !!settings.proxy.user;
   $('#ppass').placeholder = hasPassword ? '(saved)' : '';
+  $('#ouser').value = settings.openvpn_user; $('#opass').placeholder = r.has_openvpn_password ? '(saved)' : '';
   drawProxy(); drawTunnel(); drawFilters();
 }
 async function save(patch, ok = 'Saved.') {
@@ -466,7 +486,7 @@ function drawProxy() {
 function drawTunnel() {
   const t = settings.vpn;
   $$('[data-tunnel]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tunnel === t));
-  $('#vpnfile').hidden = t === 'none'; $('#notunnel').hidden = t !== 'none';
+  $('#vpnfile').hidden = t === 'none'; $('#notunnel').hidden = t !== 'none'; $('#ovpnlogin').hidden = t !== 'openvpn';
   drawVpnFile();
 }
 function drawVpnFile() {
@@ -477,8 +497,8 @@ function drawVpnFile() {
   const have = st.vpn_files?.[t];
   $('#vfilestate').innerHTML = have ? `<span class="ok">A ${ext} file is saved.</span> Choose or drop another to replace it.` : `No ${ext} file yet. Choose it, or drop it here.`;
   $('#vhelp').textContent = t === 'openvpn'
-    ? 'The file is stored for gluetun and never shown again. OpenVPN also needs VPN_TYPE=openvpn and your provider login (OPENVPN_USER, OPENVPN_PASSWORD) in the app\'s settings on Huginn.'
-    : 'The file from your VPN provider is stored for gluetun and never shown again. The tunnel reconnects with it right away.';
+    ? 'The file is stored for gluetun and never shown again. The tunnel switches to it right away, no restart needed.'
+    : 'The file from your VPN provider is stored for gluetun and never shown again. The tunnel switches to it right away, no restart needed.';
 }
 async function uploadVpn(file) {
   if (!file) return;
@@ -486,9 +506,24 @@ async function uploadVpn(file) {
   if (!file.name.toLowerCase().endsWith(ext)) return say(`That isn't a ${ext} file.`, false);
   if (file.size > 65536) return say('That file is too big for a VPN config.', false);
   const r = await run(api('/api/vpn/' + t, { method: 'PUT', body: await file.text() }));
-  if (r) say(r.restarted ? 'Saved. The tunnel is reconnecting.' : 'Saved, but gluetun did not answer. Restart Fafnir to use the new file.', r.restarted);
+  if (r) say('Saved. Applying it now; the connection log shows how it goes.');
+  drawLog();
   status();
 }
+
+// connection log
+let logText = '';
+async function drawLog() {
+  const l = await api('/api/log').catch(() => null); if (!l) return;
+  const time = t => new Date(t * 1000).toLocaleTimeString();
+  const text = l.map(e => `${time(e.t)} ${e.level.toUpperCase()} ${e.msg}`).join('\n');
+  if (text === logText) return;
+  const first = !logText; logText = text;
+  const box = $('#log'), atEnd = first || box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
+  box.innerHTML = l.length ? l.map(e => `<li class="${e.level}"><time>${time(e.t)}</time><span class="lv">${e.level}</span><span>${esc(e.msg)}</span></li>`).join('') : '<li><span></span><span></span><span class="muted">Nothing yet.</span></li>';
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
+$('#ovpnlogin').onsubmit = e => { e.preventDefault(); save({ openvpn_user: $('#ouser').value, openvpn_password: $('#opass').value }, 'Login saved. Reconnecting.').then(drawLog); $('#opass').value = ''; };
 
 // folder picker
 let pickTarget, pickPath = '';
@@ -626,7 +661,7 @@ document.addEventListener('click', e => {
   if (d.go) { go(d.go, d.tab); return; }
   if (d.t1) { t1 = d.t1; drawSettingsTabs(); }
   if (d.t2) { t2[t1] = d.t2; drawSettingsTabs(); }
-  if (d.tunnel && settings) { save({ vpn: d.tunnel }, d.tunnel === 'none' ? 'Tunnel off. Fafnir now only uses the proxy.' : 'Saved.'); }
+  if (d.tunnel && settings) { save({ vpn: d.tunnel }, d.tunnel === 'none' ? 'Tunnel off.' : 'Switching the tunnel. The log below shows how it goes.').then(drawLog); }
   if (d.tabpick) { cur = +d.tabpick; drawSearch(); }
   if (d.tabclose) { tabs.splice(+d.tabclose, 1); cur = Math.min(cur, tabs.length - 1); drawSearch(); }
   if (d.sort) { const t = tab(); t.sort = [d.sort, t.sort[0] === d.sort ? -t.sort[1] : 1]; drawResults(); }
@@ -638,7 +673,8 @@ document.addEventListener('click', e => {
   if (d.dir !== undefined) browse(d.dir);
   switch (d.act) {
     case 'newtab': newTab(); break;
-    case 'reconnect': run(api('/api/vpn/reconnect', { method: 'POST' }), 'Reconnecting the tunnel.').then(() => setTimeout(status, 3000)); break;
+    case 'reconnect': run(api('/api/vpn/reconnect', { method: 'POST' }), 'Reconnecting. The log in Settings › Connection shows how it goes.').then(() => { drawLog(); setTimeout(status, 3000); }); break;
+    case 'copylog': navigator.clipboard.writeText(logText).then(() => say('Log copied.'), () => say('The browser blocked the clipboard. Select the log and copy it by hand.', false)); break;
     case 'getsel': getHits([...tab().sel]); break;
     case 'selall': { const t = tab(), rows = visible(t); rows.every(h => t.sel.has(h.key)) ? t.sel.clear() : rows.forEach(h => t.sel.add(h.key)); drawResults(); break; }
     case 'freset': tab().f = loadF(); drawFilters(); drawResults(); break;
@@ -701,7 +737,7 @@ drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('
 go(['search', 'downloads', 'library', 'media', 'frame', 'network', 'vpn', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'search');
 loadSettings().then(() => { newTab(); }).catch(e => say(e.message, false));
 status(); lists();
-setInterval(lists, 1500); setInterval(poll, 2000); setInterval(status, 10000);
+setInterval(lists, 1500); setInterval(poll, 2000); setInterval(status, 5000); setInterval(drawLog, 3000); drawLog();
 </script>
 </body>
 </html>
