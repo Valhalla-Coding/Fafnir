@@ -4,6 +4,17 @@
 //! compound flag is set, ended by a 0x00 byte when a payload follows) and the payload.
 //! Control byte: bits 7-6 = length-of-length, bits 5-3 = name length - 1, bit 2 = compound, bit 1 = big-endian.
 
+pub mod client;
+
+/// G2 caches from Shareaza's Data/DefaultServices.dat ("2" and "M" lines); the first answered in Dec 2026.
+pub const CACHES: &[&str] = &[
+    "http://dkac.trillinux.org/dkac/dkac.php",
+    "http://au.gnutella.dyslexicfish.net:3559/", "http://uk.gnutella.dyslexicfish.net:3559/",
+    "http://useast.gnutella.dyslexicfish.net:3559/", "http://uswest.gnutella.dyslexicfish.net:3559/",
+    "http://cache.ce3c.be/", "http://cache.ibel.de/", "http://ping.pongwar.com/",
+    "http://gwc.centrump2p.com/skulls.php", "http://disobscure.velum-ultra.com/skulls.php",
+];
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Packet {
     pub name: Vec<u8>,
@@ -114,3 +125,4 @@ mod tests {
         assert_eq!(hit_names(&qh2), vec!["film.mkv", "a.txt"]);
     }
 }
+

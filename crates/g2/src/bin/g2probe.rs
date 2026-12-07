@@ -2,18 +2,10 @@
 //! (sharing nothing), sends one search and prints what comes back.
 //! Run: cargo run --release -p g2 --bin g2probe -- "search words"
 
-use g2::{Packet, hit_names, query};
+use g2::{CACHES, Packet, hit_names, query};
 use std::time::{Duration, Instant};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream, time::timeout};
 
-// G2 caches from Shareaza's Data/DefaultServices.dat ("2" and "M" lines).
-const CACHES: &[&str] = &[
-    "http://au.gnutella.dyslexicfish.net:3559/", "http://uk.gnutella.dyslexicfish.net:3559/",
-    "http://useast.gnutella.dyslexicfish.net:3559/", "http://uswest.gnutella.dyslexicfish.net:3559/",
-    "http://cache.ce3c.be/", "http://cache.ibel.de/", "http://dkac.trillinux.org/dkac/dkac.php",
-    "http://ping.pongwar.com/", "http://www.k33bz.com/g2/bazooka.php",
-    "http://gwc.centrump2p.com/skulls.php", "http://disobscure.velum-ultra.com/skulls.php",
-];
 
 #[tokio::main]
 async fn main() {

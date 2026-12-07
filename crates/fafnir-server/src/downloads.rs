@@ -8,7 +8,7 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Where a download's pieces go: `.part` in `incomplete`, the finished file wherever `settings` routes it.
-pub struct Target { pub incomplete: PathBuf, pub root: PathBuf, pub settings: crate::settings::Settings }
+pub struct Target { pub incomplete: PathBuf, pub root: PathBuf, pub settings: crate::settings::Settings, pub sha1: Option<[u8; 20]> }
 
 impl Target {
     fn final_dir(&self, name: &str) -> PathBuf { self.settings.final_path(&self.root, name) }
@@ -71,9 +71,10 @@ impl Downloads {
 
     /// Starts a download into `dir` with a client the caller has already bound to the right proxy.
     // shortcut: every download starts at once with no queue limit; add a semaphore when the UI can add many at a time.
-    pub fn start(self: &Arc<Self>, via: Via, url: reqwest::Url, target: Target, limit: Arc<Limiter>) -> u64 {
+    /// `name`: file name to save as (G2 hits carry one); None = take it from the URL.
+    pub fn start(self: &Arc<Self>, via: Via, url: reqwest::Url, name: Option<&str>, target: Target, limit: Arc<Limiter>) -> u64 {
         let id = { let mut n = self.next.lock().unwrap(); *n += 1; *n };
-        let name = file_name(&url);
+        let name = name.map(clean_name).unwrap_or_else(|| file_name(&url));
         let cancel = Arc::new(AtomicBool::new(false));
         self.list.lock().unwrap().push(Download { id, url: url.to_string(), name: name.clone(), size: None, done: 0, state: State::Running, cancel: cancel.clone() });
         let me = self.clone();
@@ -118,14 +119,22 @@ async fn fetch(dl: &Downloads, id: u64, client: &reqwest::Client, url: reqwest::
         done += chunk.len() as u64;
         dl.update(id, |d| d.done = done);
     }
-    finish(dl, id, file, &part, &t.final_dir(name), name, size, done).await
+    finish(dl, id, file, &part, t, name, size, done).await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn finish(dl: &Downloads, id: u64, mut file: tokio::fs::File, part: &Path, dir: &Path, name: &str, size: Option<u64>, done: u64) -> Result<bool, String> {
+async fn finish(dl: &Downloads, id: u64, mut file: tokio::fs::File, part: &Path, t: &Target, name: &str, size: Option<u64>, done: u64) -> Result<bool, String> {
     file.flush().await.map_err(|e| format!("write failed: {e}"))?;
     drop(file);
     if size.is_some_and(|s| s != done) { return Err(format!("connection ended early at {done} bytes")); }
+    if let Some(want) = t.sha1 {
+        let got = sha1_of(part).await.map_err(|e| format!("can't check the file: {e}"))?;
+        if got != want {
+            let _ = tokio::fs::remove_file(part).await; // wrong or poisoned data: never keep it, never resume from it
+            return Err("the file doesn't match its SHA-1, so it was discarded".into());
+        }
+    }
+    let dir = &t.final_dir(name);
     tokio::fs::create_dir_all(dir).await.map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     let dest = unique(dir, name);
     // rename fails across disks (in-progress folder elsewhere); fall back to copy + delete
@@ -170,13 +179,27 @@ async fn fetch_ftp(dl: &Downloads, id: u64, url: &reqwest::Url, t: &Target, name
     }
     stream.finish().await.map_err(|e| format!("transfer did not complete: {e}"))?;
     let _ = ftp.quit().await;
-    finish(dl, id, file, &part, &t.final_dir(name), name, total, done).await
+    finish(dl, id, file, &part, t, name, total, done).await
+}
+
+async fn sha1_of(path: &Path) -> std::io::Result<[u8; 20]> {
+    let mut f = tokio::fs::File::open(path).await?;
+    let (mut h, mut buf) = (sha1_smol::Sha1::new(), vec![0u8; 256 * 1024]);
+    loop {
+        let n = f.read(&mut buf).await?;
+        if n == 0 { return Ok(h.digest().bytes()); }
+        h.update(&buf[..n]);
+    }
 }
 
 /// Last URL path segment, decoded and made safe as a file name.
 pub fn file_name(url: &reqwest::Url) -> String {
     let raw = url.path_segments().and_then(|mut s| s.next_back()).unwrap_or("");
-    let decoded = percent_decode(raw);
+    clean_name(&percent_decode(raw))
+}
+
+/// Makes any name from the network safe as a single file name.
+pub fn clean_name(decoded: &str) -> String {
     let clean: String = decoded.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
     let clean = clean.trim().trim_start_matches('.').to_string();
     if clean.is_empty() { "download".into() } else { clean.chars().take(200).collect() }
@@ -219,6 +242,7 @@ mod tests {
         assert_eq!(n("https://x.org/a/..%2F..%2Fetc%2Fpasswd"), "_.._etc_passwd");
         assert_eq!(n("https://x.org/"), "download");
         assert_eq!(n("https://x.org/.hidden"), "hidden");
+        assert_eq!(clean_name("../../etc/passwd"), "_.._etc_passwd");
     }
 
     #[test]
@@ -262,6 +286,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wrong_sha1_is_discarded() {
+        let url = serve(b"poisoned").await;
+        let dir = std::env::temp_dir().join(format!("fafnir_sha_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dl = Arc::new(Downloads::default());
+        let target = Target { incomplete: dir.clone(), root: dir.clone(), settings: Default::default(), sha1: Some([0; 20]) };
+        let id = dl.start(Via::Http(reqwest::Client::new()), url.parse().unwrap(), None, target, Arc::default());
+        assert!(matches!(wait(&dl, id).await.state, State::Failed(_)));
+        assert!(!dir.join("movie.mkv.part").exists() && !dir.join("Fafnir/movie.mkv").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn limiter_holds_the_rate() {
         let l = Limiter::default();
         l.set(64); // 64 KiB/s; first second's worth is free, the next 32 KiB should take ~0.5 s
@@ -283,8 +320,8 @@ mod tests {
         let mut settings = crate::settings::Settings { incomplete_dir: "inc".into(), ..Default::default() };
         settings.category_dirs.insert("video".into(), "Film".into());
         let dl = Arc::new(Downloads::default());
-        let target = Target { incomplete: inc.clone(), root: dir.clone(), settings };
-        let id = dl.start(Via::Http(reqwest::Client::new()), url.parse().unwrap(), target, Arc::default());
+        let target = Target { incomplete: inc.clone(), root: dir.clone(), settings, sha1: Some(sha1_smol::Sha1::from(b"0123456789abcdef").digest().bytes()) };
+        let id = dl.start(Via::Http(reqwest::Client::new()), url.parse().unwrap(), None, target, Arc::default());
         let d = wait(&dl, id).await;
         assert_eq!(d.state, State::Done);
         assert_eq!(std::fs::read(dir.join("Film/movie.mkv")).unwrap(), b"0123456789abcdef");
