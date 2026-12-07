@@ -22,7 +22,7 @@ services:
     build: .
     network_mode: service:gluetun
     depends_on:
-      gluetun: { condition: service_healthy }
+      gluetun: { condition: service_started }  # not healthy: with the tunnel down the page must still load so a new VPN file can be chosen; Fafnir's own kill switch blocks traffic
     user: "1000:1000"
     read_only: true
     cap_drop: [ALL]
