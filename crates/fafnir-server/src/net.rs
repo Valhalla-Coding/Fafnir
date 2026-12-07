@@ -1,5 +1,5 @@
 //! Raw TCP for protocols Fafnir speaks itself (G2, Gnutella), under the same rules as HTTP:
-//! VPN mode connects directly (gluetun's firewall is the only way out), proxy modes always go through the proxy.
+//! with no proxy it connects directly (gluetun's firewall is the only way out), with one always through it.
 
 use crate::settings::{Mode, Settings};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream};
@@ -8,13 +8,13 @@ pub type Stream = Box<dyn Io>;
 pub trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Io for T {}
 
-/// `addr` is host:port. The caller has already checked that the VPN is up in VPN mode.
+/// `addr` is host:port. The caller has already checked the tunnel (guarded_client).
 pub async fn connect(s: &Settings, addr: &str) -> Result<Stream, String> {
     let (host, port) = addr.rsplit_once(':').and_then(|(h, p)| Some((h, p.parse::<u16>().ok()?))).ok_or("bad address")?;
     let p = &s.proxy;
     let proxy = (p.host.trim(), p.port);
     Ok(match s.mode {
-        Mode::Vpn => Box::new(TcpStream::connect(addr).await.map_err(|e| e.to_string())?),
+        Mode::None => Box::new(TcpStream::connect(addr).await.map_err(|e| e.to_string())?),
         Mode::Socks5 if p.user.is_empty() => Box::new(tokio_socks::tcp::Socks5Stream::connect(proxy, (host, port)).await.map_err(|e| format!("proxy: {e}"))?),
         Mode::Socks5 => Box::new(tokio_socks::tcp::Socks5Stream::connect_with_password(proxy, (host, port), &p.user, &p.password).await.map_err(|e| format!("proxy: {e}"))?),
         Mode::Socks4 if p.user.is_empty() => Box::new(tokio_socks::tcp::Socks4Stream::connect(proxy, (host, port)).await.map_err(|e| format!("proxy: {e}"))?),

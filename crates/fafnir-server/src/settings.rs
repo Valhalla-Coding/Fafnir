@@ -6,12 +6,23 @@ use std::{collections::BTreeMap, path::{Component, Path, PathBuf}};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
-    /// All traffic leaves through gluetun's tunnel (WireGuard or OpenVPN).
+    /// No proxy. ("vpn" is what this was called before VPN and proxy became separate settings.)
     #[default]
-    Vpn,
+    #[serde(alias = "vpn")]
+    None,
     Socks4,
     Socks5,
     Http,
+}
+
+/// gluetun's tunnel. With one set, nothing leaves Fafnir unless the tunnel is up (the kill switch).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tunnel {
+    None,
+    #[default]
+    Wireguard,
+    Openvpn,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -34,6 +45,8 @@ pub struct Settings {
     pub category_dirs: BTreeMap<String, String>,
     /// Total download speed limit in KiB/s; 0 = no limit.
     pub download_limit_kib: u32,
+    pub vpn: Tunnel,
+    /// The proxy, which also runs inside the tunnel when both are set.
     pub mode: Mode,
     pub proxy: Proxy,
 }
@@ -54,7 +67,7 @@ pub fn category(file_name: &str) -> Option<&'static str> {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, mode: Mode::Vpn, proxy: Proxy::default() }
+        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, mode: Mode::None, proxy: Proxy::default() }
     }
 }
 
@@ -84,7 +97,10 @@ impl Settings {
             if !CATEGORIES.iter().any(|(c, _)| c == cat) { return Err(format!("Unknown category {cat}")); }
             safe_subdir(dir).ok_or_else(|| format!("The {cat} folder must be a folder inside the download root"))?;
         }
-        if self.mode != Mode::Vpn {
+        if self.vpn == Tunnel::None && self.mode == Mode::None {
+            return Err("Pick a VPN tunnel, a proxy or both: Fafnir never connects without one".into());
+        }
+        if self.mode != Mode::None {
             if self.proxy.host.trim().is_empty() || self.proxy.host.contains(['/', ' ', '@']) {
                 return Err("Proxy host is missing or not a host name".into());
             }
@@ -112,7 +128,7 @@ impl Settings {
     /// Proxy URL for reqwest; socks5h so DNS lookups go through the proxy too.
     pub fn proxy_url(&self) -> Option<String> {
         // socks4a / socks5h: the proxy resolves names, so DNS lookups don't leave outside it.
-        let scheme = match self.mode { Mode::Vpn => return None, Mode::Socks4 => "socks4a", Mode::Socks5 => "socks5h", Mode::Http => "http" };
+        let scheme = match self.mode { Mode::None => return None, Mode::Socks4 => "socks4a", Mode::Socks5 => "socks5h", Mode::Http => "http" };
         let p = &self.proxy;
         let auth = if p.user.is_empty() { String::new() } else { format!("{}:{}@", enc(&p.user), enc(&p.password)) };
         Some(format!("{scheme}://{auth}{}:{}", p.host.trim(), p.port))
@@ -173,6 +189,9 @@ mod tests {
     #[test]
     fn validate_needs_a_proxy_host() {
         let mut s = Settings { mode: Mode::Http, ..Default::default() };
+        assert!(Settings { vpn: Tunnel::None, ..Default::default() }.validate().is_err()); // neither tunnel nor proxy
+        let old: Settings = serde_json::from_str(r#"{"mode":"vpn"}"#).unwrap(); // settings.json from before the split
+        assert_eq!((old.vpn, old.mode), (Tunnel::Wireguard, Mode::None));
         assert!(s.validate().is_err());
         s.proxy = Proxy { host: "10.0.0.1".into(), port: 8080, ..Default::default() };
         assert!(s.validate().is_ok());

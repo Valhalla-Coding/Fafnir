@@ -1,187 +1,707 @@
 <!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Fafnir</title>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fafnir</title>
 <style>
-body{font:15px/1.5 system-ui,sans-serif;background:#e9eaec;color:#111;margin:0;padding:24px}
-main{max-width:860px;margin:0 auto;display:grid;gap:16px}
-section{background:#fff;border:1px solid #c9ccd1;border-radius:10px;padding:18px 22px}
-h1{margin:0;font-size:24px}h1 span{color:#e8590c}h2{margin:0 0 10px;font-size:16px}
-dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:0}dt{color:#555}dd{margin:0;font-weight:600}
-.bad{color:#c92a2a}.good{color:#2b8a3e}.muted{color:#666;font-size:13px}
-form{display:flex;flex-wrap:wrap;gap:8px;align-items:end}label{display:grid;font-size:13px;color:#444}
-input,select,textarea{font:inherit;padding:6px 8px;border:1px solid #b5b9bf;border-radius:6px}
-textarea{width:100%;min-height:110px;font-family:ui-monospace,monospace;font-size:12px}
-button{font:inherit;padding:6px 14px;border-radius:6px;border:1px solid #111;background:#111;color:#fff;cursor:pointer}
-button.ghost{background:#fff;color:#111}button:focus-visible,input:focus-visible{outline:2px solid #e8590c;outline-offset:1px}
-table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 4px;border-bottom:1px solid #eee;text-align:left}
-progress{width:120px;accent-color:#e8590c}#msg{min-height:1.5em}
-</style></head>
-<body><main>
-<header><h1>Faf<span>nir</span></h1><p class="muted">Downloads only. Nothing is ever uploaded or shared.</p></header>
+/* Hallmark port: Fafnir UI v5 mockup (aluminium, ink sidebar, one orange signal). theme: mockup (by request), shape: app screen */
+/* critique: an app screen ported as drawn; pages without a backend yet say so instead of showing sample data */
+/* waive 7b, 24b: pure white surfaces and the spacing are the approved mockup's, ported as drawn */
+:root{
+  --bg:#e9eaec; --surface:#fff; --ink:#141517; --muted:#555b63; --line:#c9ccd1; --line-soft:#e4e6e9;
+  --hover:#eef0f2; --zebra:#f6f7f8; --sel:#ffe1cf; --accent:#ff4f00; --link:#b33a00; --danger:#c23c00;
+  --on:#2456d6; --side-dim:#a3a8b0; --side-line:#2c2f34; --on-ink:#fff; --shadow:rgb(20 21 23 / .22); --scrim:rgb(20 21 23 / .4);
+  --sans:Geist,"Segoe UI",system-ui,sans-serif; --mono:"Geist Mono",ui-monospace,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans)}
+button,input,select{font:inherit;color:inherit}
+a{color:var(--link)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.muted{color:var(--muted);font-size:13px}
+.vh{position:absolute;left:-9999px}
+.app{min-height:100vh;display:flex;flex-wrap:wrap}
 
-<section><h2>Status</h2><dl id="status"><dt>Status</dt><dd>Loading…</dd></dl></section>
+nav.side{flex:1 1 220px;max-width:100%;background:var(--ink);color:var(--bg);padding:20px 14px;display:flex;flex-direction:column;gap:4px}
+.brand{display:flex;align-items:center;gap:10px;padding:4px 10px 18px}
+.brand b{display:block;font-size:19px;letter-spacing:-.01em}.brand small{font-size:12px;color:var(--side-dim)}
+.nav{display:flex;align-items:center;gap:12px;min-height:44px;padding:0 12px;border:0;border-radius:8px;cursor:pointer;text-align:left;background:transparent;color:var(--bg)}
+.nav:hover{background:var(--side-line)}
+.nav[aria-current=page]{background:var(--accent);color:var(--ink)}
+.nav .count{margin-left:auto;font-size:12px;background:var(--accent);color:var(--ink);border-radius:10px;padding:0 7px}
+.nav[aria-current=page] .count{background:var(--ink);color:var(--bg)}
+.side-foot{margin-top:auto;padding:14px 12px 4px;border-top:1px solid var(--side-line);display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--side-dim)}
+.side-foot strong{color:var(--bg);font-weight:500}
 
-<section><h2>Search Gnutella</h2>
-<form id="g2"><label>Network<select name="net"><option value="g2">Gnutella2</option><option value="g1">Gnutella</option></select></label><label style="flex:1">Search<input name="q" minlength="3" required></label><button>Search</button></form>
-<p class="muted" id="g2hub"></p>
-<table><thead><tr><th>Name</th><th>Size</th><th>Source</th><th></th></tr></thead><tbody id="g2hits"></tbody></table>
-</section>
+main{flex:999 1 560px;min-width:0;padding:24px clamp(16px,3vw,40px) 48px;display:flex;flex-direction:column;gap:20px;max-width:1500px}
+h1{margin:0;font-size:36px;line-height:1.05;letter-spacing:-.02em;overflow-wrap:break-word;min-width:0}
+h2{margin:0;font-size:17px}
+.strip{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.chip{display:flex;align-items:center;gap:8px;background:var(--surface);border-radius:8px;padding:8px 12px;font-size:13px}
+.chip.vpn{border:0;cursor:pointer;min-height:36px;background:var(--ink);color:var(--on-ink)}
+.chip.vpn.bad{background:var(--danger)}
+.banner{display:flex;flex-wrap:wrap;gap:12px;align-items:center;background:var(--ink);color:var(--bg);border-radius:10px;padding:14px 18px}
+.banner p{flex:1 1 260px;margin:0}
+.toast{position:fixed;right:20px;bottom:20px;z-index:60;max-width:420px;background:var(--ink);color:var(--bg);border-radius:10px;padding:12px 16px;font-size:14px}
+.toast.bad{background:var(--danger);color:var(--on-ink)}
 
-<section><h2>Add a download</h2>
-<form id="add"><label style="flex:1">Link (http, https or ftp)<input name="url" type="url" required placeholder="https://…"></label><button>Download</button></form>
-<p id="msg" role="status"></p>
-<table><thead><tr><th>Name</th><th>Progress</th><th>State</th><th></th></tr></thead><tbody id="list"></tbody></table>
-</section>
+.btn{min-height:38px;padding:0 14px;border-radius:8px;border:1px solid var(--ink);background:var(--surface);color:var(--ink);cursor:pointer;font-size:13px}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--ink);color:var(--on-ink);border-color:var(--ink)}
+.btn.primary:hover{background:var(--side-line)}
+.btn.signal{background:var(--accent);color:var(--ink);border:0;font-weight:600}
+.btn.quiet{border-color:var(--line)}
+.btn:active,.nav:active,.icon:active,.pill:active,.search button:active{transform:translateY(1px)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+input.f,select.f{min-height:38px;border-radius:8px;border:1px solid var(--line);padding:0 10px;font-size:14px;background:var(--surface)}
+input.f:disabled,select.f:disabled{background:var(--zebra);color:var(--muted)}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);flex:none}
+.check{display:flex;gap:10px;align-items:center;min-height:30px}
+.card{background:var(--surface);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:12px;font-size:14px;max-width:720px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grow{flex:1 1 260px}
 
-<section><h2>BitTorrent</h2>
-<p class="muted">Runs only in VPN mode. Fafnir never sends a piece to anyone, so peers may be slow to share with it, and each torrent stops the moment it finishes.</p>
-<form id="tadd"><label style="flex:1">Magnet or .torrent link<input name="link" required placeholder="magnet:?xt=…"></label><button>Add</button>
-<label>or a .torrent file<input type="file" id="tfile" accept=".torrent,application/x-bittorrent"></label></form>
-<table><thead><tr><th>Name</th><th>Progress</th><th>Speed</th><th>Uploaded</th><th></th></tr></thead><tbody id="tlist"></tbody></table>
-</section>
+.tabs{display:flex;flex-wrap:wrap;gap:4px;align-items:end;border-bottom:1px solid var(--line)}
+.tab{display:flex;align-items:center;border:1px solid transparent;border-bottom:0;border-radius:8px 8px 0 0;margin-bottom:-1px}
+.tab.on{background:var(--surface);border-color:var(--line)}
+.tab button{border:0;background:transparent;cursor:pointer;font-size:13px}
+.tab .pick{min-height:40px;max-width:240px;padding:0 4px 0 14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab .x{width:32px;height:32px;border-radius:6px;color:var(--muted);font-size:16px}
+.tab .x:hover{background:var(--hover)}
+.newtab{min-height:40px;padding:0 12px;border:0;background:transparent;cursor:pointer;font-size:13px;font-weight:600}
+.search{display:flex;flex-wrap:wrap;gap:10px}
+.search input{flex:1 1 320px;min-height:48px;font-size:17px;padding:0 16px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.search button{min-height:48px;padding:0 24px;border:0;border-radius:10px;background:var(--ink);color:var(--on-ink);font-weight:600;cursor:pointer}
+.filterbtn{display:flex;align-items:center;gap:8px;min-height:38px;padding:0 14px;border-radius:8px;border:1px solid var(--ink);background:var(--surface);cursor:pointer;font-size:13px;font-weight:600}
+.filterbtn[aria-expanded=true]{background:var(--ink);color:var(--on-ink)}
+.fchip{font-size:13px;padding:5px 10px;border-radius:14px;background:var(--surface)}
+.pop{position:absolute;top:46px;left:0;z-index:41;width:min(640px,90vw);background:var(--surface);border-radius:12px;box-shadow:0 12px 32px var(--shadow);padding:18px;display:flex;flex-direction:column;gap:12px}
+.fgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 24px;font-size:14px}
+fieldset{border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:2px;min-width:0}
+legend{font-weight:600;padding:0;margin-bottom:4px}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 8px}
+.pair label{font-size:13px}
+.pair input{width:100%}
 
-<section><h2>Download folder</h2>
-<p class="muted">Inside the storage mounted at <code>/downloads</code>.</p>
-<form id="folder"><label style="flex:1">Folder<input name="dir" id="dir"></label>
-<label>In progress (empty = same folder)<input name="inc" id="inc"></label>
-<label>Speed limit, KiB/s (0 = none)<input name="limit" id="limit" type="number" min="0" style="width:110px"></label>
-<div id="cats" style="display:flex;flex-wrap:wrap;gap:8px;width:100%"></div><button>Save</button></form>
-<p class="muted">Browse: <span id="crumbs"></span></p><div id="subs"></div>
-</section>
+.grid{background:var(--surface);border-radius:12px;overflow:auto;max-height:600px;user-select:none}
+.tb{width:100%;border-collapse:collapse;font-size:13px}
+.tb th{position:sticky;top:0;z-index:1;background:var(--surface);text-align:left;font-weight:500;color:var(--muted);padding:0 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tb td{padding:5px 10px;border-bottom:1px solid var(--line-soft);white-space:nowrap;cursor:default}
+.tb tbody tr:nth-child(even){background:var(--zebra)}
+.tb tbody tr[aria-selected=true]{background:var(--sel)}
+.tb .r{text-align:right}.tb .nm{max-width:420px;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.tb input{width:16px;height:16px}
+.hb{border:0;background:none;padding:9px 0;cursor:pointer;white-space:nowrap;color:inherit}.hb:hover{color:var(--ink)}
+.empty{padding:28px;text-align:center;color:var(--muted);font-size:14px}
+.bar{width:120px;height:8px;background:var(--line-soft);border-radius:4px;overflow:hidden}
+.bar i{display:block;height:8px;background:var(--accent)}
+.bar.done i{background:var(--on)}.bar.off i{background:var(--side-dim)}
+.icon{width:32px;height:30px;border-radius:6px;border:1px solid var(--line);background:var(--surface);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.icon:hover{background:var(--hover)}.icon.del{color:var(--danger)}
+.group{align-self:flex-start;display:flex;align-items:center;gap:8px;min-height:40px;padding:0 6px;border:0;background:transparent;cursor:pointer;font-size:17px;font-weight:600}
+.group svg{transition:transform .15s}
+.group[aria-expanded=false] svg{transform:rotate(0)}
+.group[aria-expanded=true] svg{transform:rotate(90deg)}
 
-<section><h2>Connection</h2>
-<form id="conn">
-<label>Mode<select name="mode"><option value="vpn">VPN (WireGuard or OpenVPN)</option><option value="socks4">SOCKS4 proxy</option><option value="socks5">SOCKS5 proxy</option><option value="http">HTTP proxy</option></select></label>
-<label>Proxy host<input name="host"></label><label>Port<input name="port" type="number" min="1" max="65535" style="width:90px"></label>
-<label>User<input name="user" autocomplete="off"></label><label>Password<input name="password" type="password" autocomplete="new-password" id="pw"></label>
-<button>Save</button></form>
-<h2 style="margin-top:16px">VPN file</h2>
-<p class="muted">Paste the file from your VPN provider. It is stored for gluetun and never shown again.
-OpenVPN also needs <code>VPN_TYPE=openvpn</code> and your provider login in the app's settings on Huginn.</p>
-<form id="wg" style="display:block"><label>Type<select name="kind"><option value="wireguard">WireGuard (.conf)</option><option value="openvpn">OpenVPN (.ovpn)</option></select></label>
-<textarea name="conf" placeholder="[Interface]&#10;PrivateKey = …&#10;[Peer]&#10;…"></textarea><button>Save and reconnect</button></form>
-</section>
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}
+.ncard{background:var(--surface);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:6px}
+.ncard .big{font-size:22px;line-height:1.2}
+.split{display:flex;flex-wrap:wrap;gap:18px}
+.dark{background:var(--ink);color:var(--bg);border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:10px;align-self:flex-start;flex:1 1 260px}
+.dark p{margin:0;font-size:14px;color:var(--line)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:14px}
+.vpnpanel{flex:2 1 420px;background:var(--danger);color:var(--on-ink);border-radius:14px;padding:24px;display:flex;flex-direction:column;gap:14px}
+.vpnpanel.up{background:var(--on)}.vpnpanel.held{background:var(--ink)}
+.vpnpanel .head{display:flex;align-items:center;gap:14px}
+.vpnpanel .big{font-size:26px;font-weight:600;line-height:1.1}
+.vpnpanel .kv span:nth-child(odd){opacity:.75}
+.vpnpanel .btn{background:var(--surface);color:var(--ink);border:0;min-height:44px;font-weight:600;font-size:15px;align-self:flex-start}
+.stack{flex:1 1 280px;display:flex;flex-direction:column;gap:14px}
+.switch{width:52px;height:30px;border-radius:15px;background:var(--accent);position:relative;flex:none}
+.switch::after{content:"";position:absolute;top:4px;left:26px;width:22px;height:22px;border-radius:50%;background:var(--surface)}
+
+.t1{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--line)}
+.t1 button{min-height:42px;padding:0 16px;border:0;border-bottom:3px solid transparent;margin-bottom:-1px;background:transparent;cursor:pointer;font-size:15px}
+.t1 button[aria-selected=true]{border-bottom-color:var(--accent);font-weight:600}
+.t2{display:flex;flex-wrap:wrap;gap:6px}
+.pill{min-height:34px;padding:0 14px;border-radius:17px;border:1px solid var(--ink);cursor:pointer;font-size:13px;background:var(--surface)}
+.pill[aria-selected=true],.pill[aria-pressed=true]{background:var(--ink);color:var(--on-ink)}
+.catgrid{display:grid;grid-template-columns:max-content minmax(0,1fr) auto;gap:8px 10px;align-items:center}
+.proxygrid{display:grid;grid-template-columns:140px minmax(0,1fr) 100px;gap:6px 8px}
+.proxygrid label{font-size:13px}
+.indent{padding-left:28px}
+.drop{border:2px dashed var(--line);border-radius:10px;padding:18px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.drop.over{border-color:var(--accent);background:var(--sel)}
+.ok{color:var(--on);font-weight:600}.no{color:var(--danger);font-weight:600}
+
+dialog{border:0;border-radius:12px;padding:20px;width:min(560px,92vw);box-shadow:0 12px 32px var(--shadow)}
+dialog::backdrop{background:var(--scrim)}
+.crumbs{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:14px}
+.crumbs button,.subs button{border:0;background:none;color:var(--link);cursor:pointer;padding:4px 6px;border-radius:6px}
+.crumbs button:hover,.subs button:hover{background:var(--hover)}
+.subs{display:flex;flex-direction:column;max-height:300px;overflow:auto;border:1px solid var(--line-soft);border-radius:8px;margin:10px 0}
+.subs button{text-align:left;color:var(--ink);padding:8px 10px}
+@media (max-width:700px){.fgrid{grid-template-columns:minmax(0,1fr)}.proxygrid{grid-template-columns:minmax(0,1fr)}h1{font-size:28px}}
+@media (prefers-reduced-motion:reduce){.group svg{transition:none}}
+</style>
+</head>
+<body>
+<div class="app">
+<nav class="side" aria-label="Main">
+  <div class="brand">
+    <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><path d="M4 22 L16 6 L28 22 L20 18 L16 26 L12 18 Z" fill="currentColor"/><circle cx="16" cy="14" r="2" fill="var(--accent)"/></svg>
+    <div><b>Fafnir</b><small>Download-only client</small></div>
+  </div>
+  <button class="nav" data-go="search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>Search</button>
+  <button class="nav" data-go="downloads"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Downloads<span class="count mono" id="nav-count">0</span></button>
+  <button class="nav" data-go="library"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l4 1-3 15-4-1z"/></svg>Library</button>
+  <button class="nav" data-go="media"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg>Media preview</button>
+  <button class="nav" data-go="frame"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><circle cx="12" cy="12" r="3"/></svg>Framefinder</button>
+  <button class="nav" data-go="network"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.3 11l9.4-5M7.3 13l9.4 5"/></svg>Network</button>
+  <button class="nav" data-go="vpn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>VPN</button>
+  <button class="nav" data-go="settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Settings</button>
+  <div class="side-foot">
+    <strong id="side-conn">Checking connection</strong>
+    <span>Kill switch armed</span>
+    <span>Sharing off, nothing is uploaded</span>
+  </div>
+</nav>
+
+<main>
+  <div class="strip">
+    <div class="chip mono"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 4v14M6 12l6 6 6-6"/></svg><span id="rate">0 B/s</span></div>
+    <div class="chip mono muted">Up 0 B/s</div>
+    <button class="chip vpn" data-go="vpn" id="vpn-chip">Checking VPN</button>
+  </div>
+
+  <div class="banner" role="status" id="banner" hidden>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M12 8v5M12 16v.5"/></svg>
+    <p>VPN is down, so the kill switch is holding all network traffic. Downloads resume when the tunnel is back.</p>
+    <button class="btn signal" data-act="reconnect">Reconnect VPN</button>
+  </div>
+
+  <!-- SEARCH -->
+  <section data-view="search" style="display:flex;flex-direction:column;gap:14px">
+    <h1>Search every network at once</h1>
+    <div class="tabs" role="tablist" aria-label="Searches" id="tabs"></div>
+    <p class="empty" id="notab" hidden>No searches open. Start one with New search.</p>
+    <div id="tabbody" style="display:flex;flex-direction:column;gap:14px">
+      <form class="search" id="sform">
+        <label for="q" class="vh">Search terms</label>
+        <input id="q" type="search" placeholder="What are you looking for?" minlength="3" required>
+        <button type="submit">Search</button>
+      </form>
+      <div class="row" style="position:relative">
+        <button class="filterbtn" id="fbtn" aria-expanded="false" aria-haspopup="dialog"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg><span id="flabel">Filters</span></button>
+        <span id="fchips" class="row"></span>
+        <div class="pop" role="dialog" aria-label="Search filters" id="fpop" hidden>
+          <div class="fgrid">
+            <fieldset><legend>Networks</legend>
+              <label class="check"><input type="checkbox" data-fnet="g2">Gnutella2</label>
+              <label class="check"><input type="checkbox" data-fnet="g1">Gnutella</label>
+            </fieldset>
+            <fieldset><legend>File types</legend><div id="ftypes"></div></fieldset>
+            <fieldset><legend>Size, MB</legend>
+              <div class="pair"><label for="fmin">At least</label><label for="fmax">At most</label>
+                <input id="fmin" class="f mono" inputmode="numeric" placeholder="0"><input id="fmax" class="f mono" inputmode="numeric" placeholder="no limit"></div>
+            </fieldset>
+            <fieldset><legend>Sources</legend>
+              <label class="check"><input type="checkbox" id="ffw">Hide firewalled hosts</label>
+            </fieldset>
+          </div>
+          <div class="row" style="border-top:1px solid var(--line-soft);padding-top:12px">
+            <span class="muted grow">Results update as you change filters. Networks apply to the next search.</span>
+            <button class="btn" data-act="freset">Reset to default</button>
+            <button class="btn primary" data-act="fsave">Save as default</button>
+          </div>
+        </div>
+      </div>
+      <div class="row" style="min-height:40px">
+        <span class="muted" id="ssum"></span>
+        <button class="btn primary" data-act="getsel" id="getsel" hidden>Download</button>
+      </div>
+      <div class="grid" tabindex="0" role="grid" aria-multiselectable="true" aria-label="Search results" id="sgrid">
+        <table class="tb"><thead><tr id="shead"></tr></thead><tbody id="srows"></tbody></table>
+        <p class="empty" id="sempty">Nothing here yet.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- DOWNLOADS -->
+  <section data-view="downloads" style="display:flex;flex-direction:column;gap:16px" hidden>
+    <div class="row" style="align-items:end;gap:12px"><h1 style="flex:1 1 300px">Downloads</h1><span class="muted">Click a section title to collapse it. Nothing is ever uploaded.</span></div>
+    <form class="row" id="addform">
+      <label for="addlink" class="vh">Link</label>
+      <input id="addlink" class="f grow mono" placeholder="https://, ftp:// or magnet: link" required>
+      <button class="btn primary">Add</button>
+      <label class="btn quiet" style="display:inline-flex;align-items:center">Add a .torrent file<input type="file" id="tfile" accept=".torrent,application/x-bittorrent" class="vh"></label>
+    </form>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <button class="group" aria-expanded="true" data-group="active"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>Active <span class="mono muted" id="acount">0</span></button>
+      <div class="grid" id="g-active"><table class="tb"><thead><tr><th>Name</th><th class="r">Size</th><th>Progress</th><th class="r">Speed</th><th>Network</th><th>State</th><th></th></tr></thead><tbody id="arows"></tbody></table><p class="empty" id="aempty">Nothing downloading.</p></div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <button class="group" aria-expanded="true" data-group="done"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>Completed <span class="mono muted" id="ccount">0</span></button>
+      <div class="grid" id="g-done"><table class="tb"><thead><tr><th>Name</th><th class="r">Size</th><th>Network</th><th>State</th><th></th></tr></thead><tbody id="crows"></tbody></table><p class="empty" id="cempty">Nothing finished yet.</p></div>
+    </div>
+  </section>
+
+  <!-- NOT BUILT YET -->
+  <section data-view="library" hidden><h1>Library</h1><p class="card">Your finished files, sorted by type, arrive with the media preview in a later step. Until then they are in the download folder.</p></section>
+  <section data-view="media" hidden><h1>Media preview</h1><p class="card">Frame-by-frame preview, "Add Frame to FrameFinder" and "Scan and delete" arrive in a later step.</p></section>
+  <section data-view="frame" hidden><h1>Framefinder</h1><p class="card">Matching finished videos against reference frames ("skip every x frames") arrives in the next step.</p></section>
+
+  <!-- NETWORK -->
+  <section data-view="network" style="display:flex;flex-direction:column;gap:18px" hidden>
+    <h1>Network</h1>
+    <div class="cards" id="ncards"></div>
+    <div class="split">
+      <div class="grid" style="flex:2 1 420px;min-width:0;align-self:flex-start"><table class="tb"><thead><tr><th>Connected to</th><th>Network</th><th>Role</th></tr></thead><tbody id="hubs"></tbody></table><p class="empty" id="hempty">Not connected yet. A search connects to a hub.</p></div>
+      <div class="dark">
+        <h2>Sharing is off</h2>
+        <p>Fafnir joins every network as a leaf that shares nothing and answers no searches.</p>
+        <div class="kv"><span>Upload slots</span><span class="mono">0</span><span>Shared folders</span><span>none</span><span>Hub or ultrapeer mode</span><span>off</span><span>Torrent seeding</span><span>off</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VPN -->
+  <section data-view="vpn" style="display:flex;flex-direction:column;gap:18px" hidden>
+    <h1>VPN</h1>
+    <div class="split">
+      <div class="vpnpanel" id="vpanel">
+        <div class="head"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>
+          <div><div class="big" id="vbig">Checking</div><div id="vsub" style="font-size:14px;opacity:.85"></div></div></div>
+        <div class="kv mono"><span>Tunnel</span><span id="vproto">-</span><span>Public IP</span><span id="vip">-</span><span>Location</span><span id="vloc">-</span><span>Proxy</span><span id="vproxy">-</span></div>
+        <button class="btn" data-act="reconnect">Reconnect</button>
+      </div>
+      <div class="stack">
+        <div class="card" style="flex-direction:row;align-items:center;gap:14px">
+          <div style="flex:1"><div style="font-weight:600">Kill switch</div><div class="muted">Always on. Nothing connects unless the tunnel is up or the proxy is used.</div></div>
+          <span class="switch" role="img" aria-label="Kill switch on"></span>
+        </div>
+        <div class="card"><div style="font-weight:600">Connection</div><div class="muted" id="vconn"></div>
+          <button class="btn" style="align-self:flex-start" data-go="settings" data-tab="connection">Change in Settings</button></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section data-view="settings" style="display:flex;flex-direction:column;gap:16px" hidden>
+    <h1>Settings</h1>
+    <div class="t1" role="tablist" aria-label="Settings sections">
+      <button role="tab" data-t1="general">General</button>
+      <button role="tab" data-t1="connection">Connection</button>
+      <button role="tab" data-t1="sharing">Sharing</button>
+    </div>
+    <div class="t2" role="tablist" id="t2"></div>
+
+    <form class="card" data-pane="general/folders" id="foldform">
+      <label for="dldir" style="font-weight:600">Download folder</label>
+      <div class="row"><input id="dldir" class="f mono grow" placeholder="(the download root)"><button type="button" class="btn" data-browse="dldir">Browse</button></div>
+      <div class="muted">Finished files land here unless a category folder below says otherwise. Folders are inside the storage mounted at /downloads, such as a network share.</div>
+      <label for="incdir" style="font-weight:600">In-progress folder</label>
+      <div class="row"><input id="incdir" class="f mono grow" placeholder="(same as the download folder)"><button type="button" class="btn" data-browse="incdir">Browse</button></div>
+      <div class="muted">Unfinished files stay here until they complete.</div>
+      <label class="check"><input type="checkbox" id="caton">Use a separate folder for each category (optional)</label>
+      <div class="catgrid" id="cats" hidden></div>
+      <button class="btn primary" style="align-self:flex-start">Save folders</button>
+    </form>
+
+    <form class="card" data-pane="general/transfers" id="xferform">
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 160px;gap:10px 16px;align-items:center">
+        <label for="limit">Download speed limit, KiB/s (0 = no limit)</label><input id="limit" class="f mono" type="number" min="0">
+      </div>
+      <div class="muted">Applies to every download, BitTorrent included. Finished files are always checked against their hash when the source gives one.</div>
+      <button class="btn primary" style="align-self:flex-start">Save</button>
+    </form>
+
+    <div data-pane="connection/provider" style="display:flex;flex-direction:column;gap:16px">
+      <div class="card">
+        <div style="font-weight:600">VPN tunnel</div>
+        <div class="row" id="tunnels">
+          <button type="button" class="pill" data-tunnel="none">None</button>
+          <button type="button" class="pill" data-tunnel="wireguard">WireGuard</button>
+          <button type="button" class="pill" data-tunnel="openvpn">OpenVPN</button>
+        </div>
+        <div id="vpnfile">
+          <div class="drop" id="drop">
+            <label class="btn primary" style="display:inline-flex;align-items:center"><span id="pickword">Choose a .conf file</span><input type="file" id="vfile" class="vh"></label>
+            <span class="muted grow" id="vfilestate">or drop it here.</span>
+          </div>
+          <p class="muted" id="vhelp"></p>
+        </div>
+        <p class="muted" id="notunnel" hidden>Without a tunnel, Fafnir only connects through the proxy below, and BitTorrent and FTP are off.</p>
+      </div>
+      <form class="card" id="proxyform">
+        <div style="font-weight:600">Proxy server</div>
+        <div class="proxygrid">
+          <label for="ptype">Type</label><label for="phost">Host</label><label for="pport">Port</label>
+          <select id="ptype" class="f"><option value="none">(None)</option><option value="socks4">SOCKS4</option><option value="socks5">SOCKS5</option><option value="http">HTTP</option></select>
+          <input id="phost" class="f mono"><input id="pport" class="f mono" type="number" min="1" max="65535">
+        </div>
+        <label class="check"><input type="checkbox" checked disabled>Perform hostname lookup via proxy (always, so names never leak)</label>
+        <label class="check"><input type="checkbox" id="pauth">Authentication</label>
+        <div class="pair indent"><label for="puser">Username</label><label for="ppass">Password</label>
+          <input id="puser" class="f" autocomplete="off"><input id="ppass" class="f" type="password" autocomplete="new-password"></div>
+        <div class="muted indent" id="pnote"></div>
+        <label class="check"><input type="checkbox" checked disabled>Use proxy for peer connections (G2 and Gnutella; BitTorrent and FTP only run in the tunnel)</label>
+        <button class="btn primary" style="align-self:flex-start">Save</button>
+      </form>
+    </div>
+
+    <div class="card" data-pane="sharing/folders">
+      <label class="check" style="font-weight:600"><input type="checkbox" checked disabled>Disable sharing</label>
+      <div class="muted">Fafnir is download-only. Sharing folders isn't built, and nothing is ever uploaded.</div>
+    </div>
+  </section>
 </main>
+</div>
+
+<dialog id="picker" aria-labelledby="pickh">
+  <h2 id="pickh">Choose a folder</h2>
+  <div class="crumbs" id="crumbs"></div>
+  <div class="subs" id="subs"></div>
+  <div class="row" style="justify-content:flex-end"><button class="btn" data-act="pickcancel">Cancel</button><button class="btn primary" data-act="pickuse">Use this folder</button></div>
+</dialog>
+<div class="toast" role="status" id="toast" hidden></div>
+
 <script>
-const $ = s => document.querySelector(s);
-const esc = v => String(v ?? '').replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';');
-const say = (t, ok) => { $('#msg').textContent = t; $('#msg').className = ok ? 'good' : 'bad'; };
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const api = async (path, opt = {}) => {
   const r = await fetch('.' + path, opt);
   if (!r.ok) throw new Error(await r.text() || r.statusText);
   return r.headers.get('content-type')?.includes('json') ? r.json() : null;
 };
 const json = (method, body) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-const size = b => b == null ? '?' : b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' kB';
+const size = b => b == null ? '?' : b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : b >= 1e3 ? Math.round(b / 1e3) + ' kB' : b + ' B';
+const rate = b => size(Math.round(b)).replace(/ (\w+)$/, ' $1/s');
+let toastT;
+const say = (t, ok = true) => { const e = $('#toast'); e.textContent = t; e.className = 'toast' + (ok ? '' : ' bad'); e.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => e.hidden = true, ok ? 3500 : 8000); };
+const run = (p, ok) => p.then(r => { if (ok) say(ok); return r; }).catch(e => { say(e.message, false); });
 
+// ---------- views ----------
+let view = 'search', t1 = 'general', t2 = { general: 'folders', connection: 'provider', sharing: 'folders' };
+const T2 = { general: [['folders', 'Folders'], ['transfers', 'Transfers']], connection: [['provider', 'VPN and proxy']], sharing: [['folders', 'Shared folders']] };
+function go(v, tab) {
+  view = v; if (tab) t1 = tab;
+  $$('[data-view]').forEach(s => s.hidden = s.dataset.view !== v);
+  $$('.nav').forEach(b => b.dataset.go === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  if (v === 'settings') drawSettingsTabs();
+  location.hash = v;
+}
+function drawSettingsTabs() {
+  $$('[data-t1]').forEach(b => b.setAttribute('aria-selected', b.dataset.t1 === t1));
+  $('#t2').innerHTML = T2[t1].map(([k, l]) => `<button role="tab" class="pill" data-t2="${k}" aria-selected="${t2[t1] === k}">${l}</button>`).join('');
+  $$('[data-pane]').forEach(p => p.hidden = p.dataset.pane !== t1 + '/' + t2[t1]);
+}
+
+// ---------- status ----------
+let st = {};
 async function status() {
-  const s = await api('/api/status');
-  const row = (k, v, ok) => `<dt>${k}</dt><dd class="${ok ? 'good' : 'bad'}">${esc(v)}</dd>`;
-  const conn = s.mode === 'vpn'
-    ? (s.tunnel_up ? `VPN up${s.vpn?.public_ip ? ', ' + s.vpn.public_ip : ''}${s.vpn?.country ? ' (' + s.vpn.country + ')' : ''}` : 'VPN down, downloads are blocked')
-    : `${s.mode.toUpperCase()} proxy`;
-  $('#status').innerHTML = row('Connection', conn, s.mode !== 'vpn' || s.tunnel_up)
-    + row('Download folder', `${s.download_dir} (${s.download_dir_writable ? 'writable' : 'not writable'})`, s.download_dir_writable)
-    + row('ffmpeg', s.ffmpeg ? 'found' : 'missing', s.ffmpeg) + row('Version', s.version, true);
+  try { st = await api('/api/status'); } catch { return; }
+  const tun = st.tunnel !== 'none', proxy = st.mode !== 'none';
+  const held = tun && !st.tunnel_up;
+  const name = { wireguard: 'WireGuard', openvpn: 'OpenVPN', none: 'none' }[st.tunnel];
+  $('#banner').hidden = !held;
+  const chip = $('#vpn-chip');
+  chip.textContent = held ? 'VPN down, traffic held' : tun ? 'VPN protected' : proxy ? st.mode.toUpperCase() + ' proxy' : 'No connection set';
+  chip.classList.toggle('bad', held || (!tun && !proxy));
+  $('#side-conn').textContent = held ? 'VPN down' : tun ? 'VPN on, ' + name : proxy ? 'Proxy only' : 'Not connected';
+  const p = $('#vpanel');
+  p.className = 'vpnpanel' + (st.tunnel_up ? ' up' : held ? ' held' : '');
+  $('#vbig').textContent = st.tunnel_up ? 'Protected' : held ? 'Tunnel down' : 'No tunnel';
+  $('#vsub').textContent = st.tunnel_up ? 'Every connection leaves through the tunnel.' : held ? 'The kill switch is holding all traffic.' : proxy ? 'Traffic goes through the proxy only.' : 'Nothing connects until you pick a tunnel or a proxy.';
+  $('#vproto').textContent = tun ? name : 'none';
+  $('#vip').textContent = st.vpn?.public_ip || '-';
+  $('#vloc').textContent = [st.vpn?.city, st.vpn?.country].filter(Boolean).join(', ') || '-';
+  $('#vproxy').textContent = proxy ? st.mode.toUpperCase() : 'none';
+  $('#vconn').textContent = (tun ? name + ' tunnel' : 'No tunnel') + (proxy ? ', with a ' + st.mode.toUpperCase() + ' proxy' : '') + '. Download folder ' + st.download_dir + (st.download_dir_writable ? '' : ' (not writable)') + '.';
+  drawNetwork(); drawVpnFile();
+}
+function drawNetwork() {
+  const h = st.hubs || {};
+  const card = (label, peers, note) => `<div class="ncard"><span style="font-weight:600">${label}</span><span class="big">${esc(peers)}</span><span class="muted">${esc(note)}</span></div>`;
+  $('#ncards').innerHTML = card('Gnutella2', h.g2 ? 'Connected' : 'Idle', h.g2 ? 'One hub, as a leaf' : 'Connects on the first search')
+    + card('Gnutella', h.g1 ? 'Connected' : 'Idle', h.g1 ? 'One ultrapeer, as a leaf' : 'Connects on the first search')
+    + card('BitTorrent', st.tunnel === 'none' ? 'Off' : 'Ready', st.tunnel === 'none' ? 'Needs the VPN tunnel' : 'Starts with a torrent, never seeds')
+    + card('HTTP and FTP', 'Ready', st.tunnel === 'none' ? 'HTTP through the proxy; FTP needs the tunnel' : 'Through the tunnel');
+  const rows = [['g2', 'Gnutella2', 'Hub'], ['g1', 'Gnutella', 'Ultrapeer']].filter(([k]) => h[k]);
+  $('#hubs').innerHTML = rows.map(([k, n, r]) => `<tr><td class="mono">${esc(h[k])}</td><td>${n}</td><td class="muted">${r}</td></tr>`).join('');
+  $('#hempty').hidden = rows.length > 0;
 }
 
-async function list() {
-  const ds = await api('/api/downloads');
-  $('#list').innerHTML = ds.slice().reverse().map(d => `<tr><td>${esc(d.name)}</td>
-    <td><progress max="${d.size || 1}" value="${d.size ? d.done : 0}"></progress> ${size(d.done)} / ${size(d.size)}</td>
-    <td class="${d.state === 'failed' ? 'bad' : ''}" title="${esc(d.error)}">${esc(d.state)}${d.error ? ': ' + esc(d.error) : ''}</td>
-    <td>${d.state === 'running' ? `<button class="ghost" data-cancel="${d.id}">Cancel</button>` : ''}</td></tr>`).join('');
-}
-
-let g2id = null, g2net = 'g2';
-async function g2poll() {
-  if (!g2id) return;
-  const r = await api(`/api/${g2net}/search/` + g2id);
-  $('#g2hub').textContent = `${r.hits.length} results for "${r.query}" via ${r.hub || 'no hub'}`;
-  $('#g2hits').innerHTML = r.hits.map(h => `<tr><td>${esc(h.name)}</td><td>${size(h.size)}</td><td>${esc(h.from)}</td>
-    <td>${h.downloadable ? `<button class="ghost" data-g2="${h.i}">Download</button>` : '<span class="muted">firewalled</span>'}</td></tr>`).join('');
-}
-
-async function tlist() {
-  const ts = await api('/api/torrents');
-  $('#tlist').innerHTML = ts.map(t => `<tr><td>${esc(t.name)}</td>
-    <td><progress max="${t.size || 1}" value="${t.done}"></progress> ${size(t.done)} / ${size(t.size)}</td>
-    <td>${t.finished ? 'done' : t.error ? `<span class="bad">${esc(t.error)}</span>` : t.mbps != null ? t.mbps.toFixed(2) + ' MiB/s' : esc(t.state)}</td>
-    <td>${size(t.uploaded)}</td><td><button class="ghost" data-tremove="${t.id}">Remove</button></td></tr>`).join('');
-}
-
-async function browse(path) {
-  const r = await api('/api/folders?path=' + encodeURIComponent(path));
-  const parts = r.path ? r.path.split('/') : [];
-  $('#crumbs').innerHTML = [`<a href="#" data-go="">downloads</a>`].concat(parts.map((p, i) => `<a href="#" data-go="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`)).join(' / ')
-    + ` <button class="ghost" data-pick="${esc(r.path)}">Use this folder</button>`;
-  $('#subs').innerHTML = r.folders.map(f => `<a href="#" data-go="${esc((r.path ? r.path + '/' : '') + f)}">${esc(f)}</a>`).join(' · ') || '<span class="muted">No subfolders</span>';
-}
-
-let settings;
+// ---------- settings ----------
+let settings, cats = [], hasPassword = false;
 async function loadSettings() {
   const r = await api('/api/settings');
-  settings = r.settings;
-  $('#dir').value = settings.download_dir; $('#inc').value = settings.incomplete_dir; $('#limit').value = settings.download_limit_kib;
-  $('#cats').innerHTML = ['video', 'audio', 'images', 'documents', 'software', 'archives'].map(c =>
-    `<label>${c} folder (optional)<input data-cat="${c}" value="${esc(settings.category_dirs[c] || '')}"></label>`).join('');
-  const f = $('#conn').elements;
-  f.mode.value = settings.mode; f.host.value = settings.proxy.host; f.port.value = settings.proxy.port || '';
-  f.user.value = settings.proxy.user; $('#pw').placeholder = r.has_password ? '(saved)' : '';
+  settings = r.settings; cats = r.categories; hasPassword = r.has_password;
+  $('#dldir').value = settings.download_dir; $('#incdir').value = settings.incomplete_dir;
+  $('#limit').value = settings.download_limit_kib;
+  const anyCat = Object.values(settings.category_dirs).some(v => v);
+  $('#caton').checked = anyCat; $('#cats').hidden = !anyCat;
+  $('#cats').innerHTML = cats.map(([c]) => `<label for="cat-${c}">${c[0].toUpperCase() + c.slice(1)}</label><input id="cat-${c}" class="f mono" data-cat="${c}" value="${esc(settings.category_dirs[c] || '')}" placeholder="(download folder)"><button type="button" class="btn" data-browse="cat-${c}">Browse</button>`).join('');
+  $('#ftypes').innerHTML = cats.map(([c]) => `<label class="check"><input type="checkbox" data-ftype="${c}">${c[0].toUpperCase() + c.slice(1)}</label>`).join('') + `<label class="check"><input type="checkbox" data-ftype="other">Other</label>`;
+  $('#ptype').value = settings.mode; $('#phost').value = settings.proxy.host; $('#pport').value = settings.proxy.port || '';
+  $('#puser').value = settings.proxy.user; $('#pauth').checked = !!settings.proxy.user;
+  $('#ppass').placeholder = hasPassword ? '(saved)' : '';
+  drawProxy(); drawTunnel(); drawFilters();
 }
-async function saveSettings(patch) {
-  try { await api('/api/settings', json('PUT', { ...settings, ...patch })); await loadSettings(); say('Saved.', true); status(); }
-  catch (e) { say(e.message, false); }
+async function save(patch, ok = 'Saved.') {
+  const next = { ...settings, ...patch };
+  await run(api('/api/settings', json('PUT', next)).then(async () => { await loadSettings(); status(); }), ok);
+}
+function drawProxy() {
+  const off = $('#ptype').value === 'none', s4 = $('#ptype').value === 'socks4';
+  ['#phost', '#pport', '#pauth'].forEach(s => $(s).disabled = off);
+  $('#puser').disabled = off || !$('#pauth').checked;
+  $('#ppass').disabled = off || !$('#pauth').checked || s4;
+  $('#pnote').textContent = s4 ? 'SOCKS4 sends a user ID only, no password.' : 'The password is stored on the server and never shown again.';
+}
+function drawTunnel() {
+  const t = settings.vpn;
+  $$('[data-tunnel]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tunnel === t));
+  $('#vpnfile').hidden = t === 'none'; $('#notunnel').hidden = t !== 'none';
+  drawVpnFile();
+}
+function drawVpnFile() {
+  if (!settings) return;
+  const t = settings.vpn, ext = t === 'openvpn' ? '.ovpn' : '.conf';
+  $('#pickword').textContent = `Choose a ${ext} file`;
+  $('#vfile').accept = ext;
+  const have = st.vpn_files?.[t];
+  $('#vfilestate').innerHTML = have ? `<span class="ok">A ${ext} file is saved.</span> Choose or drop another to replace it.` : `No ${ext} file yet. Choose it, or drop it here.`;
+  $('#vhelp').textContent = t === 'openvpn'
+    ? 'The file is stored for gluetun and never shown again. OpenVPN also needs VPN_TYPE=openvpn and your provider login (OPENVPN_USER, OPENVPN_PASSWORD) in the app\'s settings on Huginn.'
+    : 'The file from your VPN provider is stored for gluetun and never shown again. The tunnel reconnects with it right away.';
+}
+async function uploadVpn(file) {
+  if (!file) return;
+  const t = settings.vpn, ext = t === 'openvpn' ? '.ovpn' : '.conf';
+  if (!file.name.toLowerCase().endsWith(ext)) return say(`That isn't a ${ext} file.`, false);
+  if (file.size > 65536) return say('That file is too big for a VPN config.', false);
+  const r = await run(api('/api/vpn/' + t, { method: 'PUT', body: await file.text() }));
+  if (r) say(r.restarted ? 'Saved. The tunnel is reconnecting.' : 'Saved, but gluetun did not answer. Restart Fafnir to use the new file.', r.restarted);
+  status();
 }
 
+// folder picker
+let pickTarget, pickPath = '';
+async function browse(path) {
+  const r = await run(api('/api/folders?path=' + encodeURIComponent(path)));
+  if (!r) return;
+  pickPath = r.path || '';
+  const parts = pickPath ? pickPath.split('/') : [];
+  $('#crumbs').innerHTML = `<button data-dir="">downloads</button>` + parts.map((p, i) => ` / <button data-dir="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</button>`).join('');
+  $('#subs').innerHTML = r.folders.map(f => `<button data-dir="${esc((pickPath ? pickPath + '/' : '') + f)}">${esc(f)}</button>`).join('') || '<span class="muted" style="padding:10px">No subfolders</span>';
+}
+
+// ---------- search ----------
+const NETS = { g2: 'Gnutella2', g1: 'Gnutella' };
+const DEFAULT_F = { nets: { g2: true, g1: true }, types: null, min: '', max: '', hideFw: false };
+const loadF = () => { try { return { ...DEFAULT_F, ...JSON.parse(localStorage.getItem('fafnir.filters')) }; } catch { return { ...DEFAULT_F }; } };
+let tabs = [], cur = -1, tabSeq = 0;
+function newTab() { tabs.push({ key: ++tabSeq, q: '', ids: {}, notes: {}, hits: [], sel: new Set(), anchor: null, sort: ['name', 1], f: loadF() }); cur = tabs.length - 1; drawSearch(); $('#q').focus(); }
+const tab = () => tabs[cur];
+const typeOf = name => { const e = (name.match(/\.([^.]+)$/) || [])[1]?.toLowerCase(); return (cats.find(([, exts]) => exts.includes(e)) || ['other'])[0]; };
+function visible(t) {
+  const f = t.f, min = parseFloat(f.min) * 1e6, max = parseFloat(f.max) * 1e6;
+  const rows = t.hits.filter(h => (!f.types || f.types.includes(typeOf(h.name)))
+    && (!(min > 0) || (h.size || 0) >= min) && (!(max > 0) || (h.size || 0) <= max) && !(f.hideFw && !h.downloadable));
+  const [k, d] = t.sort;
+  const val = h => k === 'size' ? h.size || 0 : k === 'type' ? typeOf(h.name) : k === 'net' ? NETS[h.net] : k === 'status' ? (h.downloadable ? 0 : 1) : k === 'from' ? h.from : h.name.toLowerCase();
+  return rows.sort((a, b) => (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * d);
+}
+const COLS = [['name', 'Name'], ['size', 'Size', 'r'], ['type', 'Type'], ['net', 'Network'], ['from', 'Source'], ['status', 'Status']];
+function drawSearch() {
+  $('#tabs').innerHTML = tabs.map((t, i) => `<div class="tab${i === cur ? ' on' : ''}"><button role="tab" class="pick" aria-selected="${i === cur}" data-tabpick="${i}">${esc(t.q || 'New search')} <span class="mono muted">${t.q ? visible(t).length : ''}</span></button><button class="x" aria-label="Close search ${esc(t.q || 'New search')}" data-tabclose="${i}">×</button></div>`).join('')
+    + `<button class="newtab" data-act="newtab">+ New search</button>`;
+  $('#notab').hidden = tabs.length > 0; $('#tabbody').hidden = !tabs.length;
+  const t = tab(); if (!t) return;
+  if (document.activeElement !== $('#q')) $('#q').value = t.q;
+  drawFilters(); drawResults();
+}
+function drawFilters() {
+  const t = tab(); if (!t || !cats.length) return;
+  const f = t.f;
+  $$('[data-fnet]').forEach(c => c.checked = f.nets[c.dataset.fnet]);
+  $$('[data-ftype]').forEach(c => c.checked = !f.types || f.types.includes(c.dataset.ftype));
+  if (document.activeElement !== $('#fmin')) $('#fmin').value = f.min;
+  if (document.activeElement !== $('#fmax')) $('#fmax').value = f.max;
+  $('#ffw').checked = f.hideFw;
+  const chips = [];
+  if (!f.nets.g1 || !f.nets.g2) chips.push(Object.keys(NETS).filter(k => f.nets[k]).map(k => NETS[k]).join(', ') || 'No network');
+  if (f.types) chips.push(f.types.length ? f.types.map(x => x[0].toUpperCase() + x.slice(1)).join(', ') : 'No file types');
+  if (f.min || f.max) chips.push(`${f.min || 0} to ${f.max || 'any'} MB`);
+  if (f.hideFw) chips.push('No firewalled hosts');
+  $('#fchips').innerHTML = chips.map(c => `<span class="fchip">${esc(c)}</span>`).join('');
+  $('#flabel').textContent = chips.length ? `Filters (${chips.length})` : 'Filters';
+}
+function drawResults() {
+  const t = tab(); if (!t) return;
+  const rows = visible(t);
+  $('#shead').innerHTML = `<th style="width:32px"><input type="checkbox" aria-label="Select all" data-act="selall" ${rows.length && rows.every(h => t.sel.has(h.key)) ? 'checked' : ''}></th>`
+    + COLS.map(([k, l, c]) => `<th class="${c || ''}" aria-sort="${t.sort[0] === k ? (t.sort[1] > 0 ? 'ascending' : 'descending') : 'none'}"><button class="hb" data-sort="${k}">${l}${t.sort[0] === k ? (t.sort[1] > 0 ? ' ▲' : ' ▼') : ''}</button></th>`).join('');
+  $('#srows').innerHTML = rows.map(h => `<tr data-key="${h.key}" aria-selected="${t.sel.has(h.key)}"><td><input type="checkbox" aria-label="Select ${esc(h.name)}" data-check="${h.key}" ${t.sel.has(h.key) ? 'checked' : ''}></td>
+    <td class="nm" title="${esc(h.name)}">${esc(h.name)}</td><td class="r mono">${size(h.size)}</td><td>${typeOf(h.name)}</td><td>${NETS[h.net]}</td><td class="mono">${esc(h.from)}</td><td>${h.downloadable ? 'Ready' : '<span class="muted">Firewalled</span>'}</td></tr>`).join('');
+  $('#sempty').hidden = rows.length > 0;
+  $('#sempty').textContent = t.q ? 'No results yet. They keep arriving for a minute or so.' : 'Nothing here yet.';
+  const notes = Object.values(t.notes).filter(Boolean);
+  const n = t.sel.size;
+  $('#ssum').textContent = (t.q ? `${rows.length} results${rows.length < t.hits.length ? ` (${t.hits.length - rows.length} hidden by filters)` : ''}` : '') + (n ? `, ${n} selected` : '') + (notes.length ? '. ' + notes.join(' ') : '');
+  $('#getsel').hidden = !n; $('#getsel').textContent = n > 1 ? `Download ${n}` : 'Download';
+  $$('#tabs .pick .mono').forEach((s, i) => s.textContent = tabs[i].q ? visible(tabs[i]).length : '');
+}
+async function startSearch(q) {
+  const t = tab(); if (!t) return;
+  t.q = q; t.ids = {}; t.notes = {}; t.hits = []; t.sel.clear(); t.anchor = null;
+  const nets = Object.keys(NETS).filter(k => t.f.nets[k]);
+  if (!nets.length) return say('Pick at least one network in Filters.', false);
+  t.notes.wait = 'Connecting…'; drawSearch();
+  await Promise.all(nets.map(net => api(`/api/${net}/search`, json('POST', { q })).then(r => { t.ids[net] = r.id; }).catch(e => { t.notes[net] = NETS[net] + ': ' + e.message; })));
+  delete t.notes.wait; poll();
+}
+async function poll() {
+  for (const t of tabs) for (const [net, id] of Object.entries(t.ids)) {
+    const r = await api(`/api/${net}/search/${id}`).catch(() => null);
+    if (!r) continue;
+    const keep = t.hits.filter(h => h.net !== net);
+    t.hits = keep.concat(r.hits.map(h => ({ ...h, net, sid: id, key: net + ':' + h.i })));
+  }
+  if (view === 'search') drawResults();
+}
+async function getHits(keys) {
+  const t = tab(); const hits = t.hits.filter(h => keys.includes(h.key));
+  const fw = hits.filter(h => !h.downloadable).length;
+  let ok = 0;
+  for (const h of hits.filter(h => h.downloadable)) await api(`/api/${h.net}/download`, json('POST', { id: h.sid, i: h.i })).then(() => ok++).catch(e => say(e.message, false));
+  if (ok) say(`${ok} download${ok > 1 ? 's' : ''} started.` + (fw ? ` ${fw} firewalled skipped.` : ''));
+  else if (fw) say('Firewalled sources can\'t be downloaded: Fafnir accepts no incoming connections.', false);
+  lists();
+}
+function select(key, e) {
+  const t = tab(), rows = visible(t).map(h => h.key);
+  if (e.shiftKey && t.anchor) {
+    const [a, b] = [rows.indexOf(t.anchor), rows.indexOf(key)].sort((x, y) => x - y);
+    if (!(e.ctrlKey || e.metaKey)) t.sel.clear();
+    rows.slice(a, b + 1).forEach(k => t.sel.add(k));
+  } else if (e.ctrlKey || e.metaKey || e.target.type === 'checkbox') { t.sel.has(key) ? t.sel.delete(key) : t.sel.add(key); t.anchor = key; }
+  else { t.sel.clear(); t.sel.add(key); t.anchor = key; }
+  drawResults();
+}
+
+// ---------- downloads ----------
+let prev = {}, prevT = 0, open = { active: true, done: true };
+async function lists() {
+  const [ds, ts] = await Promise.all([api('/api/downloads').catch(() => []), api('/api/torrents').catch(() => [])]);
+  const now = Date.now(), dt = (now - prevT) / 1000;
+  const items = ds.map(d => {
+    const key = 'd' + d.id, sp = prev[key] != null && dt > 0 ? Math.max(0, (d.done - prev[key]) / dt) : 0;
+    prev[key] = d.done;
+    const net = d.url.startsWith('ftp') ? 'FTP' : /\/uri-res\/|\/get\/\d+\//.test(d.url) ? 'Gnutella' : 'HTTP';
+    return { kind: 'd', id: d.id, name: d.name, size: d.size, done: d.done, speed: d.state === 'running' ? sp : 0, net, active: d.state === 'running', state: d.state === 'done' ? 'Finished' : d.state === 'failed' ? 'Failed: ' + (d.error || '') : d.state === 'cancelled' ? 'Cancelled' : 'Downloading' };
+  }).reverse().concat(ts.map(t => ({ kind: 't', id: t.id, name: t.name, size: t.size, done: t.done, speed: (t.mbps || 0) * 1048576, net: 'BitTorrent', active: !t.finished, state: t.finished ? 'Finished' : t.error ? 'Failed: ' + t.error : t.state === 'live' ? 'Downloading' : t.state })));
+  prevT = now;
+  const act = items.filter(i => i.active), done = items.filter(i => !i.active);
+  $('#nav-count').textContent = act.length; $('#acount').textContent = act.length; $('#ccount').textContent = done.length;
+  $('#rate').textContent = rate(act.reduce((s, i) => s + i.speed, 0));
+  const pct = i => i.size ? Math.min(100, i.done / i.size * 100) : 0;
+  const del = i => i.kind === 't' ? `<button class="icon del" aria-label="Remove ${esc(i.name)}" title="Remove" data-tremove="${i.id}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>` : '';
+  $('#arows').innerHTML = act.map(i => `<tr><td class="nm" title="${esc(i.name)}">${esc(i.name)}</td><td class="r mono">${size(i.size)}</td><td><div class="bar"><i style="width:${pct(i)}%"></i></div></td><td class="r mono">${rate(i.speed)}</td><td>${i.net}</td><td>${esc(i.state)}</td>
+    <td>${i.kind === 'd' ? `<button class="icon del" aria-label="Cancel ${esc(i.name)}" title="Cancel" data-cancel="${i.id}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : del(i)}</td></tr>`).join('');
+  $('#crows').innerHTML = done.map(i => `<tr><td class="nm" title="${esc(i.name)}">${esc(i.name)}</td><td class="r mono">${size(i.size)}</td><td>${i.net}</td><td>${i.state.startsWith('Failed') ? `<span class="no">${esc(i.state)}</span>` : esc(i.state)}</td><td>${del(i)}</td></tr>`).join('');
+  $('#aempty').hidden = act.length > 0; $('#cempty').hidden = done.length > 0;
+}
+
+// ---------- events ----------
 document.addEventListener('click', e => {
-  const t = e.target;
-  if (t.dataset.go !== undefined) { e.preventDefault(); browse(t.dataset.go); }
-  if (t.dataset.pick !== undefined) { $('#dir').value = t.dataset.pick; saveSettings({ download_dir: t.dataset.pick }); }
-  if (t.dataset.g2) api(`/api/${g2net}/download`, json('POST', { id: g2id, i: +t.dataset.g2 })).then(() => { say('Download started.', true); list(); }).catch(err => say(err.message, false));
-  if (t.dataset.tremove) api(`/api/torrents/${t.dataset.tremove}`, { method: 'DELETE' }).then(tlist);
-  if (t.dataset.cancel) api(`/api/downloads/${t.dataset.cancel}/cancel`, { method: 'POST' }).then(list);
+  const b = e.target.closest('button,input[data-check],input[data-act]');
+  if (!b) return;
+  const d = b.dataset;
+  if (d.go) { go(d.go, d.tab); return; }
+  if (d.t1) { t1 = d.t1; drawSettingsTabs(); }
+  if (d.t2) { t2[t1] = d.t2; drawSettingsTabs(); }
+  if (d.tunnel && settings) { save({ vpn: d.tunnel }, d.tunnel === 'none' ? 'Tunnel off. Fafnir now only uses the proxy.' : 'Saved.'); }
+  if (d.tabpick) { cur = +d.tabpick; drawSearch(); }
+  if (d.tabclose) { tabs.splice(+d.tabclose, 1); cur = Math.min(cur, tabs.length - 1); drawSearch(); }
+  if (d.sort) { const t = tab(); t.sort = [d.sort, t.sort[0] === d.sort ? -t.sort[1] : 1]; drawResults(); }
+  if (d.check) { e.stopPropagation(); select(d.check, e); }
+  if (d.cancel) run(api(`/api/downloads/${d.cancel}/cancel`, { method: 'POST' })).then(lists);
+  if (d.tremove) run(api(`/api/torrents/${d.tremove}`, { method: 'DELETE' })).then(lists);
+  if (d.group) { const o = open[d.group] = !open[d.group]; b.setAttribute('aria-expanded', o); $('#g-' + d.group).hidden = !o; }
+  if (d.browse) { pickTarget = d.browse; browse($('#' + d.browse).value.trim()); $('#picker').showModal(); }
+  if (d.dir !== undefined) browse(d.dir);
+  switch (d.act) {
+    case 'newtab': newTab(); break;
+    case 'reconnect': run(api('/api/vpn/reconnect', { method: 'POST' }), 'Reconnecting the tunnel.').then(() => setTimeout(status, 3000)); break;
+    case 'getsel': getHits([...tab().sel]); break;
+    case 'selall': { const t = tab(), rows = visible(t); rows.every(h => t.sel.has(h.key)) ? t.sel.clear() : rows.forEach(h => t.sel.add(h.key)); drawResults(); break; }
+    case 'freset': tab().f = loadF(); drawFilters(); drawResults(); break;
+    case 'fsave': localStorage.setItem('fafnir.filters', JSON.stringify(tab().f)); say('Saved as the default for new searches.'); break;
+    case 'pickcancel': $('#picker').close(); break;
+    case 'pickuse': $('#' + pickTarget).value = pickPath; $('#picker').close(); break;
+  }
 });
-$('#add').onsubmit = async e => {
-  e.preventDefault();
-  try { await api('/api/downloads', json('POST', { url: e.target.url.value })); e.target.reset(); say('Started.', true); list(); }
-  catch (err) { say(err.message, false); }
+$('#srows').addEventListener('click', e => { const tr = e.target.closest('tr'); if (tr && !e.target.dataset.check) select(tr.dataset.key, e); });
+$('#srows').addEventListener('dblclick', e => { const tr = e.target.closest('tr'); if (tr) getHits([tr.dataset.key]); });
+$('#sgrid').addEventListener('keydown', e => {
+  const t = tab(); if (!t) return;
+  if (e.key === 'Enter' && t.sel.size) { e.preventDefault(); getHits([...t.sel]); }
+  if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); visible(t).forEach(h => t.sel.add(h.key)); drawResults(); }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault(); const rows = visible(t).map(h => h.key); if (!rows.length) return;
+    const i = Math.max(0, Math.min(rows.length - 1, rows.indexOf(t.anchor) + (e.key === 'ArrowDown' ? 1 : -1)));
+    select(rows[i], e); document.querySelector(`#srows tr[data-key="${rows[i]}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+});
+$('#sform').onsubmit = e => { e.preventDefault(); const q = $('#q').value.trim(); if (tab().q && tab().q !== q) newTab(); startSearch(q); };
+$('#fbtn').onclick = () => { const o = $('#fpop').hidden; $('#fpop').hidden = !o; $('#fbtn').setAttribute('aria-expanded', o); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#fpop').hidden) { $('#fpop').hidden = true; $('#fbtn').setAttribute('aria-expanded', false); $('#fbtn').focus(); } });
+$('#fpop').addEventListener('input', e => {
+  const f = tab().f, x = e.target;
+  if (x.dataset.fnet) f.nets = { ...f.nets, [x.dataset.fnet]: x.checked };
+  if (x.dataset.ftype) { const all = $$('[data-ftype]'); const on = all.filter(c => c.checked).map(c => c.dataset.ftype); f.types = on.length === all.length ? null : on; }
+  if (x.id === 'fmin') f.min = x.value.replace(/[^\d.]/g, '');
+  if (x.id === 'fmax') f.max = x.value.replace(/[^\d.]/g, '');
+  if (x.id === 'ffw') f.hideFw = x.checked;
+  drawFilters(); drawResults();
+});
+$('#addform').onsubmit = async e => {
+  e.preventDefault(); const link = $('#addlink').value.trim();
+  const p = link.startsWith('magnet:') || /\.torrent(\?|$)/i.test(link) ? api('/api/torrents', json('POST', { link })) : api('/api/downloads', json('POST', { url: link }));
+  if (await run(p, 'Added.') !== undefined) $('#addlink').value = '';
+  lists();
 };
-$('#g2').onsubmit = async e => {
-  e.preventDefault();
-  $('#g2hub').textContent = 'Connecting to a hub…';
-  try { g2net = e.target.net.value; g2id = (await api(`/api/${g2net}/search`, json('POST', { q: e.target.q.value }))).id; g2poll(); }
-  catch (err) { $('#g2hub').textContent = ''; say(err.message, false); }
+$('#tfile').onchange = async e => { const f = e.target.files[0]; if (f) await run(api('/api/torrents/file', { method: 'POST', body: f }), 'Torrent added.'); e.target.value = ''; lists(); };
+$('#caton').onchange = e => { $('#cats').hidden = !e.target.checked; };
+$('#foldform').onsubmit = e => {
+  e.preventDefault(); const cd = {};
+  if ($('#caton').checked) $$('[data-cat]').forEach(i => { if (i.value.trim()) cd[i.dataset.cat] = i.value.trim(); });
+  save({ download_dir: $('#dldir').value.trim(), incomplete_dir: $('#incdir').value.trim(), category_dirs: cd }, 'Folders saved.');
 };
-$('#tadd').onsubmit = async e => {
-  e.preventDefault();
-  try { await api('/api/torrents', json('POST', { link: e.target.link.value })); e.target.link.value = ''; say('Torrent added.', true); tlist(); }
-  catch (err) { say(err.message, false); }
+$('#xferform').onsubmit = e => { e.preventDefault(); save({ download_limit_kib: Math.max(0, +$('#limit').value || 0) }, 'Speed limit saved.'); };
+$('#ptype').onchange = drawProxy; $('#pauth').onchange = drawProxy;
+$('#proxyform').onsubmit = e => {
+  e.preventDefault(); const auth = $('#pauth').checked;
+  save({ mode: $('#ptype').value, proxy: { host: $('#phost').value.trim(), port: +$('#pport').value || 0, user: auth ? $('#puser').value : '', password: auth ? $('#ppass').value : '' } }, 'Proxy saved.');
+  $('#ppass').value = '';
 };
-$('#tfile').onchange = async e => {
-  const f = e.target.files[0]; if (!f) return;
-  try { await api('/api/torrents/file', { method: 'POST', body: f }); say('Torrent added.', true); tlist(); }
-  catch (err) { say(err.message, false); }
-  e.target.value = '';
-};
-$('#folder').onsubmit = e => {
-  e.preventDefault();
-  const cats = {}; document.querySelectorAll('[data-cat]').forEach(i => { if (i.value.trim()) cats[i.dataset.cat] = i.value.trim(); });
-  saveSettings({ download_dir: $('#dir').value, incomplete_dir: $('#inc').value, download_limit_kib: +$('#limit').value || 0, category_dirs: cats });
-};
-$('#conn').onsubmit = e => {
-  e.preventDefault(); const f = e.target.elements;
-  saveSettings({ mode: f.mode.value, proxy: { host: f.host.value, port: +f.port.value || 0, user: f.user.value, password: f.password.value } });
-  f.password.value = '';
-};
-$('#wg').onsubmit = async e => {
-  e.preventDefault();
-  try { const r = await api('/api/vpn/' + e.target.kind.value, { method: 'PUT', body: e.target.conf.value }); e.target.reset();
-        say(r.restarted ? 'Saved. Reconnecting the tunnel.' : 'Saved, but gluetun did not answer. Restart Fafnir to use the new file.', r.restarted); }
-  catch (err) { say(err.message, false); }
-};
+$('#vfile').onchange = e => { uploadVpn(e.target.files[0]); e.target.value = ''; };
+const drop = $('#drop');
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); uploadVpn(e.dataTransfer.files[0]); });
 
-loadSettings(); browse(''); status(); list(); tlist();
-setInterval(list, 1500); setInterval(tlist, 2000); setInterval(g2poll, 2000); setInterval(status, 15000);
+// ---------- start ----------
+go(['search', 'downloads', 'library', 'media', 'frame', 'network', 'vpn', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'search');
+loadSettings().then(() => { newTab(); }).catch(e => say(e.message, false));
+status(); lists();
+setInterval(lists, 1500); setInterval(poll, 2000); setInterval(status, 10000);
 </script>
-</body></html>
+</body>
+</html>

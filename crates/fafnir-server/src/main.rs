@@ -15,7 +15,7 @@ use axum::{
 use downloads::Downloads;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use settings::{Mode, Settings};
+use settings::{Settings, Tunnel};
 use std::{env, path::PathBuf, sync::{Arc, Mutex}};
 
 struct App {
@@ -65,6 +65,7 @@ async fn main() {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/folders", get(folders))
         .route("/api/vpn/{kind}", put(put_vpn_file))
+        .route("/api/vpn/reconnect", post(reconnect))
         .route("/api/downloads", get(list_downloads).post(add_download))
         .route("/api/downloads/{id}/cancel", post(cancel_download))
         .route("/api/torrents", get(list_torrents).post(add_torrent_link))
@@ -98,15 +99,18 @@ async fn tunnel_up(app: &App) -> bool {
         .is_some_and(|v| v["status"] == "running")
 }
 
-/// The only way Fafnir builds an outgoing client. VPN mode: only while gluetun's tunnel is up.
-/// Proxy mode: every request goes through the proxy, and a dead proxy means failed requests, never a direct one.
+const TUNNEL_DOWN: &str = "The VPN tunnel is not up, so nothing is downloaded. Check Settings > Connection.";
+
+/// The only way Fafnir builds an outgoing client. With a tunnel set: only while gluetun's tunnel is up.
+/// With a proxy set: every request goes through it, and a dead proxy means failed requests, never a direct one.
 async fn guarded_client(app: &App) -> Result<reqwest::Client, String> {
     let s = app.settings.lock().unwrap().clone();
+    if s.vpn != Tunnel::None && !tunnel_up(app).await { return Err(TUNNEL_DOWN.into()); }
     let b = reqwest::Client::builder().no_proxy().user_agent(concat!("Fafnir/", env!("CARGO_PKG_VERSION")));
     let b = match s.proxy_url() {
         Some(u) => b.proxy(reqwest::Proxy::all(u).map_err(|e| format!("bad proxy settings: {e}"))?),
-        None if tunnel_up(app).await => b,
-        None => return Err("The VPN tunnel is not up, so nothing is downloaded. Check Settings > Connection.".into()),
+        None if s.vpn != Tunnel::None => b,
+        None => return Err("Pick a VPN tunnel or a proxy in Settings > Connection.".into()),
     };
     b.build().map_err(|e| e.to_string())
 }
@@ -116,13 +120,16 @@ async fn guarded_client(app: &App) -> Result<reqwest::Client, String> {
 async fn status(State(app): State<Arc<App>>) -> Json<Value> {
     let s = app.settings.lock().unwrap().clone();
     let dir = s.download_path(&app.download_root);
-    let ip = if s.mode == Mode::Vpn { gluetun(&app, reqwest::Method::GET, "/v1/publicip/ip", None).await } else { None };
+    let ip = if s.vpn != Tunnel::None { gluetun(&app, reqwest::Method::GET, "/v1/publicip/ip", None).await } else { None };
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "ffmpeg": framefinder_core::ffmpeg_ok(),
         "mode": s.mode,
-        "tunnel_up": s.mode == Mode::Vpn && tunnel_up(&app).await,
+        "tunnel": s.vpn,
+        "tunnel_up": s.vpn != Tunnel::None && tunnel_up(&app).await,
         "vpn": ip,
+        "vpn_files": { "wireguard": app.vpn_dir.join("wg0.conf").exists(), "openvpn": app.vpn_dir.join("custom.ovpn").exists() },
+        "hubs": { "g2": app.g2.hub(), "g1": app.g1.hub() },
         "download_dir": dir,
         "download_dir_writable": writable(&dir).await,
     }))
@@ -139,7 +146,7 @@ async fn get_settings(State(app): State<Arc<App>>) -> Json<Value> {
     let mut s = app.settings.lock().unwrap().clone();
     let has_password = !s.proxy.password.is_empty();
     s.proxy.password.clear(); // never sent back to the browser
-    Json(json!({ "settings": s, "has_password": has_password }))
+    Json(json!({ "settings": s, "has_password": has_password, "categories": settings::CATEGORIES }))
 }
 
 async fn put_settings(State(app): State<Arc<App>>, Json(mut new): Json<Settings>) -> Res {
@@ -190,9 +197,16 @@ async fn put_vpn_file(State(app): State<Arc<App>>, UrlPath(kind): UrlPath<String
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
     tokio::fs::rename(&tmp, app.vpn_dir.join(file)).await.map_err(|e| bad(format!("can't write VPN file: {e}")))?;
-    let put = |st: &str| gluetun(&app, reqwest::Method::PUT, "/v1/vpn/status", Some(json!({ "status": st })));
-    let restarted = put("stopped").await.is_some() && put("running").await.is_some();
-    Ok(Json(json!({ "saved": true, "restarted": restarted })))
+    Ok(Json(json!({ "saved": true, "restarted": restart_tunnel(&app).await })))
+}
+
+async fn restart_tunnel(app: &App) -> bool {
+    let put = |st: &str| gluetun(app, reqwest::Method::PUT, "/v1/vpn/status", Some(json!({ "status": st })));
+    put("stopped").await.is_some() && put("running").await.is_some()
+}
+
+async fn reconnect(State(app): State<Arc<App>>) -> Res {
+    if restart_tunnel(&app).await { Ok(Json(json!({ "ok": true }))) } else { Err((StatusCode::BAD_GATEWAY, "gluetun didn't answer; is its control server running?".into())) }
 }
 
 async fn list_downloads(State(app): State<Arc<App>>) -> Json<Value> {
@@ -225,12 +239,10 @@ async fn cancel_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>)
 /// they only run inside the VPN.
 async fn torrent_guard(app: &App) -> Result<std::path::PathBuf, (StatusCode, String)> {
     let s = app.settings.lock().unwrap().clone();
-    if s.mode != Mode::Vpn {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, "BitTorrent and FTP only run in VPN mode: they can't go through a proxy.".into()));
+    if s.vpn == Tunnel::None {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "BitTorrent and FTP need the VPN tunnel: they can't go through a proxy.".into()));
     }
-    if !tunnel_up(app).await {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, "The VPN tunnel is not up, so nothing is downloaded. Check Settings > Connection.".into()));
-    }
+    if !tunnel_up(app).await { return Err((StatusCode::SERVICE_UNAVAILABLE, TUNNEL_DOWN.into())); }
     Ok(s.download_path(&app.download_root))
 }
 
