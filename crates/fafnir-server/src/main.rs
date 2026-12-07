@@ -413,10 +413,7 @@ async fn library_file(State(app): State<Arc<App>>, Query(q): Query<FileQuery>, r
     let Some(rel) = settings::safe_subdir(&q.path).filter(|p| !p.as_os_str().is_empty()) else { return bad("not a file inside the download root").into_response() };
     let path = app.download_root.join(rel);
     if path.extension().is_some_and(|e| e == "part") || !path.is_file() { return (StatusCode::NOT_FOUND, "no such file").into_response(); }
-    match tower_http::services::ServeFile::new(path).oneshot(req).await {
-        Ok(r) => r.into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
+    tower_http::services::ServeFile::new(path).oneshot(req).await.into_response() // its error type is Infallible
 }
 
 async fn cancel_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>) -> StatusCode {
