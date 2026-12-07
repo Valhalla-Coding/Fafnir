@@ -7,6 +7,34 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// Where a download's pieces go: `.part` in `incomplete`, the finished file wherever `settings` routes it.
+pub struct Target { pub incomplete: PathBuf, pub root: PathBuf, pub settings: crate::settings::Settings }
+
+impl Target {
+    fn final_dir(&self, name: &str) -> PathBuf { self.settings.final_path(&self.root, name) }
+}
+
+/// One shared download speed limit for HTTP and FTP (KiB/s, 0 = none), as a token bucket.
+#[derive(Default)]
+pub struct Limiter { kib: std::sync::atomic::AtomicU32, bucket: tokio::sync::Mutex<Option<(tokio::time::Instant, f64)>> }
+
+impl Limiter {
+    pub fn set(&self, kib: u32) { self.kib.store(kib, Ordering::Relaxed) }
+
+    /// Waits until `n` more bytes fit under the limit.
+    pub async fn take(&self, n: usize) {
+        let kib = self.kib.load(Ordering::Relaxed);
+        if kib == 0 { return; }
+        let rate = kib as f64 * 1024.0;
+        let mut b = self.bucket.lock().await;
+        let now = tokio::time::Instant::now();
+        let (last, tokens) = b.unwrap_or((now, rate));
+        let tokens = (tokens + now.duration_since(last).as_secs_f64() * rate).min(rate) - n as f64;
+        *b = Some((now, tokens));
+        if tokens < 0.0 { tokio::time::sleep(std::time::Duration::from_secs_f64(-tokens / rate)).await; }
+    }
+}
+
 /// How a download reaches the server. Callers pick this only after the connection guard has passed.
 pub enum Via { Http(reqwest::Client), Ftp }
 
@@ -43,7 +71,7 @@ impl Downloads {
 
     /// Starts a download into `dir` with a client the caller has already bound to the right proxy.
     // shortcut: every download starts at once with no queue limit; add a semaphore when the UI can add many at a time.
-    pub fn start(self: &Arc<Self>, via: Via, url: reqwest::Url, dir: PathBuf) -> u64 {
+    pub fn start(self: &Arc<Self>, via: Via, url: reqwest::Url, target: Target, limit: Arc<Limiter>) -> u64 {
         let id = { let mut n = self.next.lock().unwrap(); *n += 1; *n };
         let name = file_name(&url);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -51,8 +79,8 @@ impl Downloads {
         let me = self.clone();
         tokio::spawn(async move {
             let res = match via {
-                Via::Http(client) => fetch(&me, id, &client, url, &dir, &name, &cancel).await,
-                Via::Ftp => fetch_ftp(&me, id, &url, &dir, &name, &cancel).await,
+                Via::Http(client) => fetch(&me, id, &client, url, &target, &name, &cancel, &limit).await,
+                Via::Ftp => fetch_ftp(&me, id, &url, &target, &name, &cancel, &limit).await,
             };
             let state = match res {
                 Ok(true) => State::Done,
@@ -66,7 +94,9 @@ impl Downloads {
 }
 
 // Ok(false) = cancelled. Resumes from `<name>.part` when the server supports ranges.
-async fn fetch(dl: &Downloads, id: u64, client: &reqwest::Client, url: reqwest::Url, dir: &Path, name: &str, cancel: &AtomicBool) -> Result<bool, String> {
+#[allow(clippy::too_many_arguments)]
+async fn fetch(dl: &Downloads, id: u64, client: &reqwest::Client, url: reqwest::Url, t: &Target, name: &str, cancel: &AtomicBool, limit: &Limiter) -> Result<bool, String> {
+    let dir = &t.incomplete;
     tokio::fs::create_dir_all(dir).await.map_err(|e| format!("can't create the download folder: {e}"))?;
     let part = dir.join(format!("{name}.part"));
     let have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
@@ -83,26 +113,34 @@ async fn fetch(dl: &Downloads, id: u64, client: &reqwest::Client, url: reqwest::
         .map_err(|e| format!("can't write {}: {e}", part.display()))?;
     while let Some(chunk) = resp.chunk().await.map_err(|e| format!("connection lost: {e}"))? {
         if cancel.load(Ordering::Relaxed) { return Ok(false); } // .part stays, so a retry resumes
+        limit.take(chunk.len()).await;
         file.write_all(&chunk).await.map_err(|e| format!("write failed: {e}"))?;
         done += chunk.len() as u64;
         dl.update(id, |d| d.done = done);
     }
-    finish(dl, id, file, &part, dir, name, size, done).await
+    finish(dl, id, file, &part, &t.final_dir(name), name, size, done).await
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn finish(dl: &Downloads, id: u64, mut file: tokio::fs::File, part: &Path, dir: &Path, name: &str, size: Option<u64>, done: u64) -> Result<bool, String> {
     file.flush().await.map_err(|e| format!("write failed: {e}"))?;
+    drop(file);
     if size.is_some_and(|s| s != done) { return Err(format!("connection ended early at {done} bytes")); }
+    tokio::fs::create_dir_all(dir).await.map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     let dest = unique(dir, name);
-    tokio::fs::rename(part, &dest).await.map_err(|e| format!("can't finish the file: {e}"))?;
+    // rename fails across disks (in-progress folder elsewhere); fall back to copy + delete
+    if tokio::fs::rename(part, &dest).await.is_err() {
+        tokio::fs::copy(part, &dest).await.map_err(|e| format!("can't finish the file: {e}"))?;
+        tokio::fs::remove_file(part).await.map_err(|e| format!("can't remove {}: {e}", part.display()))?;
+    }
     dl.update(id, |d| d.name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned());
     Ok(true)
 }
 
 /// FTP, passive mode, binary. Log in from the link (ftp://user:pass@host/path) or anonymously; resumes with REST.
-async fn fetch_ftp(dl: &Downloads, id: u64, url: &reqwest::Url, dir: &Path, name: &str, cancel: &AtomicBool) -> Result<bool, String> {
+async fn fetch_ftp(dl: &Downloads, id: u64, url: &reqwest::Url, t: &Target, name: &str, cancel: &AtomicBool, limit: &Limiter) -> Result<bool, String> {
     use suppaftp::{tokio::AsyncFtpStream, types::FileType};
+    let dir = &t.incomplete;
     tokio::fs::create_dir_all(dir).await.map_err(|e| format!("can't create the download folder: {e}"))?;
     let host = url.host_str().ok_or("link has no host")?;
     let mut ftp = AsyncFtpStream::connect((host, url.port().unwrap_or(21))).await.map_err(|e| format!("can't connect: {e}"))?;
@@ -125,13 +163,14 @@ async fn fetch_ftp(dl: &Downloads, id: u64, url: &reqwest::Url, dir: &Path, name
         if cancel.load(Ordering::Relaxed) { return Ok(false); }
         let n = stream.read(&mut buf).await.map_err(|e| format!("connection lost: {e}"))?;
         if n == 0 { break; }
+        limit.take(n).await;
         file.write_all(&buf[..n]).await.map_err(|e| format!("write failed: {e}"))?;
         done += n as u64;
         dl.update(id, |d| d.done = done);
     }
     stream.finish().await.map_err(|e| format!("transfer did not complete: {e}"))?;
     let _ = ftp.quit().await;
-    finish(dl, id, file, &part, dir, name, total, done).await
+    finish(dl, id, file, &part, &t.final_dir(name), name, total, done).await
 }
 
 /// Last URL path segment, decoded and made safe as a file name.
@@ -223,18 +262,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn limiter_holds_the_rate() {
+        let l = Limiter::default();
+        l.set(64); // 64 KiB/s; first second's worth is free, the next 32 KiB should take ~0.5 s
+        let t = std::time::Instant::now();
+        for _ in 0..12 { l.take(8 * 1024).await; }
+        let e = t.elapsed().as_secs_f64();
+        assert!((0.4..1.0).contains(&e), "took {e}s");
+    }
+
+    #[tokio::test]
     async fn downloads_and_resumes() {
         let url = serve(b"0123456789abcdef").await;
         let dir = std::env::temp_dir().join(format!("fafnir_dl_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("movie.mkv.part"), b"0123").unwrap(); // left from an earlier attempt
+        let inc = dir.join("inc");
+        std::fs::create_dir_all(&inc).unwrap();
+        std::fs::write(inc.join("movie.mkv.part"), b"0123").unwrap(); // left from an earlier attempt
+        let mut settings = crate::settings::Settings { incomplete_dir: "inc".into(), ..Default::default() };
+        settings.category_dirs.insert("video".into(), "Film".into());
         let dl = Arc::new(Downloads::default());
-        let id = dl.start(Via::Http(reqwest::Client::new()), url.parse().unwrap(), dir.clone());
+        let target = Target { incomplete: inc.clone(), root: dir.clone(), settings };
+        let id = dl.start(Via::Http(reqwest::Client::new()), url.parse().unwrap(), target, Arc::default());
         let d = wait(&dl, id).await;
         assert_eq!(d.state, State::Done);
-        assert_eq!(std::fs::read(dir.join("movie.mkv")).unwrap(), b"0123456789abcdef");
-        assert!(!dir.join("movie.mkv.part").exists());
+        assert_eq!(std::fs::read(dir.join("Film/movie.mkv")).unwrap(), b"0123456789abcdef");
+        assert!(!inc.join("movie.mkv.part").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

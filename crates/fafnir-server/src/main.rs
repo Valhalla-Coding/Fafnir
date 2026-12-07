@@ -24,6 +24,7 @@ struct App {
     gluetun_key: Option<String>,
     settings: Mutex<Settings>,
     downloads: Arc<Downloads>,
+    limiter: Arc<downloads::Limiter>,
     torrents: torrents::Torrents,
 }
 
@@ -47,8 +48,10 @@ async fn main() {
         gluetun_url: var("GLUETUN_URL", "http://127.0.0.1:8000"),
         gluetun_key: env::var("GLUETUN_API_KEY").ok().filter(|v| !v.is_empty()),
         downloads: Arc::default(),
+        limiter: Arc::default(),
         torrents: Default::default(),
     });
+    app.limiter.set(app.settings.lock().unwrap().download_limit_kib);
     let router = Router::new()
         .route("/", get(|| async { axum::response::Html(include_str!("../static/index.html")) }))
         .route("/healthz", get(|| async { "ok" }))
@@ -135,6 +138,8 @@ async fn put_settings(State(app): State<Arc<App>>, Json(mut new): Json<Settings>
     let mut cur = app.settings.lock().unwrap();
     if new.proxy.password.is_empty() && new.proxy.user == cur.proxy.user { new.proxy.password = cur.proxy.password.clone(); }
     new.save(&app.data_dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("can't save settings: {e}")))?;
+    app.limiter.set(new.download_limit_kib);
+    app.torrents.set_limit(new.download_limit_kib);
     *cur = new;
     Ok(Json(json!({ "ok": true })))
 }
@@ -196,8 +201,9 @@ async fn add_download(State(app): State<Arc<App>>, Json(req): Json<AddDownload>)
         "ftp" => { torrent_guard(&app).await?; downloads::Via::Ftp }
         _ => return Err(bad("use an http, https or ftp link")),
     };
-    let dir = app.settings.lock().unwrap().download_path(&app.download_root);
-    Ok(Json(json!({ "id": app.downloads.start(via, url, dir) })))
+    let settings = app.settings.lock().unwrap().clone();
+    let target = downloads::Target { incomplete: settings.incomplete_path(&app.download_root), root: app.download_root.clone(), settings };
+    Ok(Json(json!({ "id": app.downloads.start(via, url, target, app.limiter.clone()) })))
 }
 
 async fn cancel_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>) -> StatusCode {
@@ -219,6 +225,8 @@ async fn torrent_guard(app: &App) -> Result<std::path::PathBuf, (StatusCode, Str
     Ok(s.download_path(&app.download_root))
 }
 
+fn limit_of(app: &App) -> u32 { app.settings.lock().unwrap().download_limit_kib }
+
 #[derive(Deserialize)]
 struct TorrentLink { link: String }
 
@@ -228,13 +236,13 @@ async fn add_torrent_link(State(app): State<Arc<App>>, Json(req): Json<TorrentLi
         return Err(bad("use a magnet link or an http(s) link to a .torrent file"));
     }
     let dir = torrent_guard(&app).await?;
-    app.torrents.add(&app.data_dir, dir, librqbit::AddTorrent::from_url(link.to_string())).await.map(Json).map_err(bad)
+    app.torrents.add(&app.data_dir, dir, limit_of(&app), librqbit::AddTorrent::from_url(link.to_string())).await.map(Json).map_err(bad)
 }
 
 async fn add_torrent_file(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Res {
     if !body.starts_with(b"d") { return Err(bad("that isn't a .torrent file")); }
     let dir = torrent_guard(&app).await?;
-    app.torrents.add(&app.data_dir, dir, librqbit::AddTorrent::from_bytes(body)).await.map(Json).map_err(bad)
+    app.torrents.add(&app.data_dir, dir, limit_of(&app), librqbit::AddTorrent::from_bytes(body)).await.map(Json).map_err(bad)
 }
 
 async fn list_torrents(State(app): State<Arc<App>>) -> Json<Value> {

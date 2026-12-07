@@ -1,7 +1,7 @@
 //! Settings kept in DATA_DIR/settings.json. Nothing here can turn on uploading: there is no such setting.
 
 use serde::{Deserialize, Serialize};
-use std::path::{Component, Path, PathBuf};
+use std::{collections::BTreeMap, path::{Component, Path, PathBuf}};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -9,6 +9,7 @@ pub enum Mode {
     /// All traffic leaves through gluetun's tunnel (WireGuard or OpenVPN).
     #[default]
     Vpn,
+    Socks4,
     Socks5,
     Http,
 }
@@ -27,13 +28,33 @@ pub struct Proxy {
 pub struct Settings {
     /// Folder for downloads, relative to DOWNLOAD_ROOT.
     pub download_dir: String,
+    /// Where unfinished files (.part) live; empty = next to the finished ones.
+    pub incomplete_dir: String,
+    /// Optional folder per category (video, audio, images, documents, software, archives); missing = download_dir.
+    pub category_dirs: BTreeMap<String, String>,
+    /// Total download speed limit in KiB/s; 0 = no limit.
+    pub download_limit_kib: u32,
     pub mode: Mode,
     pub proxy: Proxy,
 }
 
+pub const CATEGORIES: &[(&str, &[&str])] = &[
+    ("video", &["mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "ts", "3gp"]),
+    ("audio", &["mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "wma"]),
+    ("images", &["jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "heic"]),
+    ("documents", &["pdf", "epub", "mobi", "doc", "docx", "odt", "txt", "rtf", "cbz", "cbr"]),
+    ("software", &["exe", "msi", "apk", "dmg", "deb", "rpm", "appimage", "iso"]),
+    ("archives", &["zip", "rar", "7z", "tar", "gz", "bz2", "xz"]),
+];
+
+pub fn category(file_name: &str) -> Option<&'static str> {
+    let ext = Path::new(file_name).extension()?.to_string_lossy().to_lowercase();
+    CATEGORIES.iter().find(|(_, exts)| exts.contains(&ext.as_str())).map(|(c, _)| *c)
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        Settings { download_dir: "Fafnir".into(), mode: Mode::Vpn, proxy: Proxy::default() }
+        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, mode: Mode::Vpn, proxy: Proxy::default() }
     }
 }
 
@@ -58,6 +79,11 @@ impl Settings {
     /// Rejects anything a browser could send that is not usable.
     pub fn validate(&self) -> Result<(), String> {
         safe_subdir(&self.download_dir).ok_or("Download folder must be a folder inside the download root")?;
+        safe_subdir(&self.incomplete_dir).ok_or("In-progress folder must be a folder inside the download root")?;
+        for (cat, dir) in &self.category_dirs {
+            if !CATEGORIES.iter().any(|(c, _)| c == cat) { return Err(format!("Unknown category {cat}")); }
+            safe_subdir(dir).ok_or_else(|| format!("The {cat} folder must be a folder inside the download root"))?;
+        }
         if self.mode != Mode::Vpn {
             if self.proxy.host.trim().is_empty() || self.proxy.host.contains(['/', ' ', '@']) {
                 return Err("Proxy host is missing or not a host name".into());
@@ -73,9 +99,20 @@ impl Settings {
         root.join(safe_subdir(&self.download_dir).unwrap_or_default())
     }
 
+    pub fn incomplete_path(&self, root: &Path) -> PathBuf {
+        if self.incomplete_dir.trim().is_empty() { self.download_path(root) } else { root.join(safe_subdir(&self.incomplete_dir).unwrap_or_default()) }
+    }
+
+    /// Where a finished file goes: its category's folder if one is set, else the download folder.
+    pub fn final_path(&self, root: &Path, file_name: &str) -> PathBuf {
+        category(file_name).and_then(|c| self.category_dirs.get(c)).filter(|d| !d.trim().is_empty())
+            .and_then(|d| safe_subdir(d)).map_or_else(|| self.download_path(root), |d| root.join(d))
+    }
+
     /// Proxy URL for reqwest; socks5h so DNS lookups go through the proxy too.
     pub fn proxy_url(&self) -> Option<String> {
-        let scheme = match self.mode { Mode::Vpn => return None, Mode::Socks5 => "socks5h", Mode::Http => "http" };
+        // socks4a / socks5h: the proxy resolves names, so DNS lookups don't leave outside it.
+        let scheme = match self.mode { Mode::Vpn => return None, Mode::Socks4 => "socks4a", Mode::Socks5 => "socks5h", Mode::Http => "http" };
         let p = &self.proxy;
         let auth = if p.user.is_empty() { String::new() } else { format!("{}:{}@", enc(&p.user), enc(&p.password)) };
         Some(format!("{scheme}://{auth}{}:{}", p.host.trim(), p.port))
@@ -109,6 +146,28 @@ mod tests {
         let s = Settings { mode: Mode::Socks5, proxy: Proxy { host: "p.example".into(), port: 1080, user: "me".into(), password: "a@b:c".into() }, ..Default::default() };
         assert_eq!(s.proxy_url().unwrap(), "socks5h://me:a%40b%3Ac@p.example:1080");
         assert!(Settings::default().proxy_url().is_none());
+    }
+
+    #[test]
+    fn categories_route_finished_files() {
+        let mut s = Settings::default();
+        s.category_dirs.insert("video".into(), "Film".into());
+        let root = Path::new("/dl");
+        assert_eq!(s.final_path(root, "a.MKV"), Path::new("/dl/Film"));
+        assert_eq!(s.final_path(root, "a.pdf"), Path::new("/dl/Fafnir"));
+        assert_eq!(s.incomplete_path(root), Path::new("/dl/Fafnir"));
+        s.category_dirs.insert("video".into(), "../x".into());
+        assert!(s.validate().is_err());
+        s.category_dirs.clear();
+        s.category_dirs.insert("bogus".into(), "x".into());
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn socks4_uses_remote_dns() {
+        let s = Settings { mode: Mode::Socks4, proxy: Proxy { host: "p".into(), port: 1080, ..Default::default() }, ..Default::default() };
+        assert_eq!(s.proxy_url().unwrap(), "socks4a://p:1080");
+        assert!(reqwest::Proxy::all(s.proxy_url().unwrap()).is_ok());
     }
 
     #[test]

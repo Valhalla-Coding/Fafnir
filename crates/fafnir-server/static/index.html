@@ -36,13 +36,16 @@ progress{width:120px;accent-color:#e8590c}#msg{min-height:1.5em}
 
 <section><h2>Download folder</h2>
 <p class="muted">Inside the storage mounted at <code>/downloads</code>.</p>
-<form id="folder"><label style="flex:1">Folder<input name="dir" id="dir"></label><button>Save</button></form>
+<form id="folder"><label style="flex:1">Folder<input name="dir" id="dir"></label>
+<label>In progress (empty = same folder)<input name="inc" id="inc"></label>
+<label>Speed limit, KiB/s (0 = none)<input name="limit" id="limit" type="number" min="0" style="width:110px"></label>
+<div id="cats" style="display:flex;flex-wrap:wrap;gap:8px;width:100%"></div><button>Save</button></form>
 <p class="muted">Browse: <span id="crumbs"></span></p><div id="subs"></div>
 </section>
 
 <section><h2>Connection</h2>
 <form id="conn">
-<label>Mode<select name="mode"><option value="vpn">VPN (WireGuard or OpenVPN)</option><option value="socks5">SOCKS5 proxy</option><option value="http">HTTP proxy</option></select></label>
+<label>Mode<select name="mode"><option value="vpn">VPN (WireGuard or OpenVPN)</option><option value="socks4">SOCKS4 proxy</option><option value="socks5">SOCKS5 proxy</option><option value="http">HTTP proxy</option></select></label>
 <label>Proxy host<input name="host"></label><label>Port<input name="port" type="number" min="1" max="65535" style="width:90px"></label>
 <label>User<input name="user" autocomplete="off"></label><label>Password<input name="password" type="password" autocomplete="new-password" id="pw"></label>
 <button>Save</button></form>
@@ -104,7 +107,9 @@ let settings;
 async function loadSettings() {
   const r = await api('/api/settings');
   settings = r.settings;
-  $('#dir').value = settings.download_dir;
+  $('#dir').value = settings.download_dir; $('#inc').value = settings.incomplete_dir; $('#limit').value = settings.download_limit_kib;
+  $('#cats').innerHTML = ['video', 'audio', 'images', 'documents', 'software', 'archives'].map(c =>
+    `<label>${c} folder (optional)<input data-cat="${c}" value="${esc(settings.category_dirs[c] || '')}"></label>`).join('');
   const f = $('#conn').elements;
   f.mode.value = settings.mode; f.host.value = settings.proxy.host; f.port.value = settings.proxy.port || '';
   f.user.value = settings.proxy.user; $('#pw').placeholder = r.has_password ? '(saved)' : '';
@@ -137,7 +142,11 @@ $('#tfile').onchange = async e => {
   catch (err) { say(err.message, false); }
   e.target.value = '';
 };
-$('#folder').onsubmit = e => { e.preventDefault(); saveSettings({ download_dir: $('#dir').value }); };
+$('#folder').onsubmit = e => {
+  e.preventDefault();
+  const cats = {}; document.querySelectorAll('[data-cat]').forEach(i => { if (i.value.trim()) cats[i.dataset.cat] = i.value.trim(); });
+  saveSettings({ download_dir: $('#dir').value, incomplete_dir: $('#inc').value, download_limit_kib: +$('#limit').value || 0, category_dirs: cats });
+};
 $('#conn').onsubmit = e => {
   e.preventDefault(); const f = e.target.elements;
   saveSettings({ mode: f.mode.value, proxy: { host: f.host.value, port: +f.port.value || 0, user: f.user.value, password: f.password.value } });
