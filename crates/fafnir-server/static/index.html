@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Fafnir</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;background:#e9eaec;color:#111;margin:0;display:grid;place-items:center;min-height:100vh}
+main{background:#fff;border:1px solid #c9ccd1;border-radius:10px;padding:28px 32px;min-width:320px}
+h1{margin:0 0 4px;font-size:22px}h1 span{color:#e8590c}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:16px 0 0}dt{color:#555}dd{margin:0;font-weight:600}
+.bad{color:#c92a2a}.good{color:#2b8a3e}
+</style></head>
+<body><main>
+<h1>Faf<span>nir</span></h1><p>Download-only. The full interface arrives in a later step.</p>
+<dl id="s"><dt>Status</dt><dd>Loading…</dd></dl>
+</main>
+<script>
+fetch('./api/status').then(r => r.json()).then(s => {
+  const ip = s.vpn && s.vpn.public_ip;
+  const esc = v => String(v).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';');
+  const row = (k, v, ok) => `<dt>${k}</dt><dd class="${ok ? 'good' : 'bad'}">${esc(v)}</dd>`;
+  document.getElementById('s').innerHTML =
+    row('Connection', ip ? `VPN, ${ip}${s.vpn.country ? ' (' + s.vpn.country + ')' : ''}` : 'No VPN tunnel', !!ip) +
+    row('Download folder', `${s.download_root} ${s.download_root_writable ? 'writable' : 'not writable'}`, s.download_root_writable) +
+    row('ffmpeg', s.ffmpeg ? 'found' : 'missing', s.ffmpeg) +
+    row('Version', s.version, true);
+}).catch(() => { document.getElementById('s').innerHTML = '<dt>Status</dt><dd class="bad">Server not answering</dd>'; });
+</script>
+</body></html>

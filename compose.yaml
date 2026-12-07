@@ -1,0 +1,37 @@
+# Fafnir runs inside gluetun's network: if the tunnel is down, Fafnir has no way out.
+services:
+  gluetun:
+    image: qmcgaw/gluetun:v3
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    environment:
+      VPN_SERVICE_PROVIDER: custom
+      VPN_TYPE: wireguard  # step 2 lets the UI switch this to openvpn or a proxy
+      HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE: '{"auth":"apikey","apikey":"${GLUETUN_API_KEY:?set GLUETUN_API_KEY}"}'
+    volumes:
+      - ./data/vpn:/gluetun/wireguard  # put the provider's WireGuard file here as wg0.conf
+    ports:
+      - "${FAFNIR_PORT:-8080}:8080"  # Fafnir's web page, published by gluetun because Fafnir shares its network
+    restart: unless-stopped
+
+  fafnir:
+    image: ghcr.io/sodori/fafnir:latest
+    build: .
+    network_mode: service:gluetun
+    depends_on:
+      gluetun: { condition: service_healthy }
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    cpus: 2
+    environment:
+      GLUETUN_API_KEY: ${GLUETUN_API_KEY}
+    volumes:
+      - ./data/fafnir:/data
+      - ${DOWNLOAD_ROOT_HOST:-./downloads}:/downloads
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 30s
+    restart: unless-stopped

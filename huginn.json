@@ -1,0 +1,6 @@
+{
+  "huginn": 1,
+  "language": "compose",
+  "ports": [{"port": 8080, "name": "Web"}],
+  "data": "/data"
+}

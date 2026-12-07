@@ -1,0 +1,7 @@
+[workspace]
+resolver = "3"
+members = ["crates/framefinder-core", "crates/fafnir-server"]
+
+[profile.release]
+opt-level = 3
+strip = true
