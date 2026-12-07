@@ -1,0 +1,194 @@
+//! HTTP(S) downloads. Fafnir only ever requests data; it serves nothing.
+
+use serde::Serialize;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
+};
+use tokio::io::AsyncWriteExt;
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(tag = "state", content = "error", rename_all = "lowercase")]
+pub enum State { Running, Done, Failed(String), Cancelled }
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Download {
+    pub id: u64,
+    pub url: String,
+    pub name: String,
+    pub size: Option<u64>,
+    pub done: u64,
+    #[serde(flatten)]
+    pub state: State,
+    #[serde(skip)]
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct Downloads { list: Mutex<Vec<Download>>, next: Mutex<u64> }
+
+impl Downloads {
+    pub fn list(&self) -> Vec<Download> { self.list.lock().unwrap().clone() }
+
+    pub fn cancel(&self, id: u64) -> bool {
+        self.list.lock().unwrap().iter().find(|d| d.id == id).map(|d| d.cancel.store(true, Ordering::Relaxed)).is_some()
+    }
+
+    fn update(&self, id: u64, f: impl FnOnce(&mut Download)) {
+        if let Some(d) = self.list.lock().unwrap().iter_mut().find(|d| d.id == id) { f(d) }
+    }
+
+    /// Starts a download into `dir` with a client the caller has already bound to the right proxy.
+    // shortcut: every download starts at once with no queue limit; add a semaphore when the UI can add many at a time.
+    pub fn start(self: &Arc<Self>, client: reqwest::Client, url: reqwest::Url, dir: PathBuf) -> u64 {
+        let id = { let mut n = self.next.lock().unwrap(); *n += 1; *n };
+        let name = file_name(&url);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.list.lock().unwrap().push(Download { id, url: url.to_string(), name: name.clone(), size: None, done: 0, state: State::Running, cancel: cancel.clone() });
+        let me = self.clone();
+        tokio::spawn(async move {
+            let state = match fetch(&me, id, &client, url, &dir, &name, &cancel).await {
+                Ok(true) => State::Done,
+                Ok(false) => State::Cancelled,
+                Err(e) => State::Failed(e),
+            };
+            me.update(id, |d| d.state = state);
+        });
+        id
+    }
+}
+
+// Ok(false) = cancelled. Resumes from `<name>.part` when the server supports ranges.
+async fn fetch(dl: &Downloads, id: u64, client: &reqwest::Client, url: reqwest::Url, dir: &Path, name: &str, cancel: &AtomicBool) -> Result<bool, String> {
+    tokio::fs::create_dir_all(dir).await.map_err(|e| format!("can't create the download folder: {e}"))?;
+    let part = dir.join(format!("{name}.part"));
+    let have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+    let mut req = client.get(url);
+    if have > 0 { req = req.header(reqwest::header::RANGE, format!("bytes={have}-")); }
+    let mut resp = req.send().await.map_err(|e| format!("request failed: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() { return Err(format!("server answered {status}")); }
+    let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
+    let mut done = if resumed { have } else { 0 };
+    let size = resp.content_length().map(|l| l + done);
+    dl.update(id, |d| { d.size = size; d.done = done; });
+    let mut file = tokio::fs::OpenOptions::new().create(true).write(true).append(resumed).truncate(!resumed).open(&part).await
+        .map_err(|e| format!("can't write {}: {e}", part.display()))?;
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("connection lost: {e}"))? {
+        if cancel.load(Ordering::Relaxed) { return Ok(false); } // .part stays, so a retry resumes
+        file.write_all(&chunk).await.map_err(|e| format!("write failed: {e}"))?;
+        done += chunk.len() as u64;
+        dl.update(id, |d| d.done = done);
+    }
+    file.flush().await.map_err(|e| format!("write failed: {e}"))?;
+    if size.is_some_and(|s| s != done) { return Err(format!("connection ended early at {done} bytes")); }
+    let dest = unique(dir, name);
+    tokio::fs::rename(&part, &dest).await.map_err(|e| format!("can't finish the file: {e}"))?;
+    dl.update(id, |d| d.name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    Ok(true)
+}
+
+/// Last URL path segment, decoded and made safe as a file name.
+pub fn file_name(url: &reqwest::Url) -> String {
+    let raw = url.path_segments().and_then(|mut s| s.next_back()).unwrap_or("");
+    let decoded = percent_decode(raw);
+    let clean: String = decoded.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let clean = clean.trim().trim_start_matches('.').to_string();
+    if clean.is_empty() { "download".into() } else { clean.chars().take(200).collect() }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        let hex = |j: usize| b.get(j).and_then(|c| (*c as char).to_digit(16));
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => { out.push((h * 16 + l) as u8); i += 3; }
+            (c, _, _) => { out.push(c); i += 1; }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `name`, or `stem_1.ext`, `stem_2.ext`... so nothing is overwritten.
+fn unique(dir: &Path, name: &str) -> PathBuf {
+    let p = Path::new(name);
+    let (stem, ext) = (p.file_stem().unwrap_or_default().to_string_lossy(), p.extension().map(|e| e.to_string_lossy()));
+    let mut dst = dir.join(name);
+    let mut i = 1;
+    while dst.exists() {
+        dst = dir.join(match &ext { Some(e) => format!("{stem}_{i}.{e}"), None => format!("{stem}_{i}") });
+        i += 1;
+    }
+    dst
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_safe() {
+        let n = |u: &str| file_name(&reqwest::Url::parse(u).unwrap());
+        assert_eq!(n("https://x.org/files/My%20Film.mkv"), "My Film.mkv");
+        assert_eq!(n("https://x.org/a/..%2F..%2Fetc%2Fpasswd"), "_.._etc_passwd");
+        assert_eq!(n("https://x.org/"), "download");
+        assert_eq!(n("https://x.org/.hidden"), "hidden");
+    }
+
+    #[test]
+    fn unique_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("fafnir_unique_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.mp4"), b"").unwrap();
+        assert_eq!(unique(&dir, "a.mp4"), dir.join("a_1.mp4"));
+        assert_eq!(unique(&dir, "b.mp4"), dir.join("b.mp4"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Serves a file over plain HTTP, with Range support, so download + resume run end to end.
+    async fn serve(body: &'static [u8]) -> String {
+        use tokio::io::AsyncReadExt;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut buf = vec![0; 4096];
+                let n = s.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                let from = req.split("range: bytes=").nth(1).and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                let (status, part) = match from { Some(f) => ("206 Partial Content", &body[f..]), None => ("200 OK", body) };
+                let head = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", part.len());
+                s.write_all(head.as_bytes()).await.unwrap();
+                s.write_all(part).await.unwrap();
+            }
+        });
+        format!("http://{addr}/movie.mkv")
+    }
+
+    async fn wait(dl: &Arc<Downloads>, id: u64) -> Download {
+        for _ in 0..100 {
+            let d = dl.list().into_iter().find(|d| d.id == id).unwrap();
+            if d.state != State::Running { return d; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("download never finished");
+    }
+
+    #[tokio::test]
+    async fn downloads_and_resumes() {
+        let url = serve(b"0123456789abcdef").await;
+        let dir = std::env::temp_dir().join(format!("fafnir_dl_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("movie.mkv.part"), b"0123").unwrap(); // left from an earlier attempt
+        let dl = Arc::new(Downloads::default());
+        let id = dl.start(reqwest::Client::new(), url.parse().unwrap(), dir.clone());
+        let d = wait(&dl, id).await;
+        assert_eq!(d.state, State::Done);
+        assert_eq!(std::fs::read(dir.join("movie.mkv")).unwrap(), b"0123456789abcdef");
+        assert!(!dir.join("movie.mkv.part").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

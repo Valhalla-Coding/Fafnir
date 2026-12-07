@@ -1,15 +1,33 @@
-//! Fafnir web server. Step 1: serves the page, a health check and the connection status.
+//! Fafnir web server: settings, connection guard and HTTP(S) downloads.
 
-use axum::{Json, Router, extract::State, routing::get};
+mod downloads;
+mod settings;
+
+use axum::{
+    Json, Router,
+    extract::{Path as UrlPath, Query, State},
+    http::StatusCode,
+    routing::{get, post, put},
+};
+use downloads::Downloads;
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{env, path::PathBuf, sync::Arc};
+use settings::{Mode, Settings};
+use std::{env, path::PathBuf, sync::{Arc, Mutex}};
 
-struct Cfg {
+struct App {
     data_dir: PathBuf,
     download_root: PathBuf,
+    vpn_dir: PathBuf,
     gluetun_url: String,
     gluetun_key: Option<String>,
+    settings: Mutex<Settings>,
+    downloads: Arc<Downloads>,
 }
+
+type Res = Result<Json<Value>, (StatusCode, String)>;
+
+fn bad(msg: impl Into<String>) -> (StatusCode, String) { (StatusCode::BAD_REQUEST, msg.into()) }
 
 fn var(k: &str, default: &str) -> String {
     env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.into())
@@ -17,47 +35,154 @@ fn var(k: &str, default: &str) -> String {
 
 #[tokio::main]
 async fn main() {
-    let cfg = Arc::new(Cfg {
-        data_dir: var("DATA_DIR", "./data").into(),
+    let data_dir: PathBuf = var("DATA_DIR", "./data").into();
+    std::fs::create_dir_all(&data_dir).expect("DATA_DIR must be writable");
+    let app = Arc::new(App {
+        settings: Mutex::new(Settings::load(&data_dir)),
+        data_dir,
         download_root: var("DOWNLOAD_ROOT", "./downloads").into(),
+        vpn_dir: var("VPN_DIR", "./data/vpn").into(),
         gluetun_url: var("GLUETUN_URL", "http://127.0.0.1:8000"),
         gluetun_key: env::var("GLUETUN_API_KEY").ok().filter(|v| !v.is_empty()),
+        downloads: Arc::default(),
     });
-    std::fs::create_dir_all(&cfg.data_dir).expect("DATA_DIR must be writable");
-    let app = Router::new()
+    let router = Router::new()
         .route("/", get(|| async { axum::response::Html(include_str!("../static/index.html")) }))
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/status", get(status))
-        .with_state(cfg);
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/folders", get(folders))
+        .route("/api/vpn/wireguard", put(put_wireguard))
+        .route("/api/downloads", get(list_downloads).post(add_download))
+        .route("/api/downloads/{id}/cancel", post(cancel_download))
+        .with_state(app);
     let addr = format!("0.0.0.0:{}", var("PORT", "8080"));
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
     println!("Fafnir listening on {addr}");
-    axum::serve(listener, app).await.expect("server");
+    axum::serve(listener, router).await.expect("server");
 }
 
-async fn status(State(cfg): State<Arc<Cfg>>) -> Json<Value> {
+// ---------- gluetun ----------
+
+async fn gluetun(app: &App, method: reqwest::Method, path: &str, body: Option<Value>) -> Option<Value> {
+    let client = reqwest::Client::builder().no_proxy().build().ok()?;
+    let mut req = client.request(method, format!("{}{path}", app.gluetun_url)).timeout(std::time::Duration::from_secs(5));
+    if let Some(k) = &app.gluetun_key { req = req.header("X-API-Key", k); }
+    if let Some(b) = body { req = req.json(&b); }
+    let r = req.send().await.ok()?;
+    if !r.status().is_success() { return None; }
+    r.json().await.ok()
+}
+
+async fn tunnel_up(app: &App) -> bool {
+    gluetun(app, reqwest::Method::GET, "/v1/vpn/status", None).await
+        .is_some_and(|v| v["status"] == "running")
+}
+
+/// The only way Fafnir builds an outgoing client. VPN mode: only while gluetun's tunnel is up.
+/// Proxy mode: every request goes through the proxy, and a dead proxy means failed requests, never a direct one.
+async fn guarded_client(app: &App) -> Result<reqwest::Client, String> {
+    let s = app.settings.lock().unwrap().clone();
+    let b = reqwest::Client::builder().no_proxy().user_agent(concat!("Fafnir/", env!("CARGO_PKG_VERSION")));
+    let b = match s.proxy_url() {
+        Some(u) => b.proxy(reqwest::Proxy::all(u).map_err(|e| format!("bad proxy settings: {e}"))?),
+        None if tunnel_up(app).await => b,
+        None => return Err("The VPN tunnel is not up, so nothing is downloaded. Check Settings > Connection.".into()),
+    };
+    b.build().map_err(|e| e.to_string())
+}
+
+// ---------- handlers ----------
+
+async fn status(State(app): State<Arc<App>>) -> Json<Value> {
+    let s = app.settings.lock().unwrap().clone();
+    let dir = s.download_path(&app.download_root);
+    let ip = if s.mode == Mode::Vpn { gluetun(&app, reqwest::Method::GET, "/v1/publicip/ip", None).await } else { None };
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "ffmpeg": framefinder_core::ffmpeg_ok(),
-        "download_root": cfg.download_root,
-        "download_root_writable": writable(&cfg.download_root).await,
-        "vpn": vpn_ip(&cfg).await,
+        "mode": s.mode,
+        "tunnel_up": s.mode == Mode::Vpn && tunnel_up(&app).await,
+        "vpn": ip,
+        "download_dir": dir,
+        "download_dir_writable": writable(&dir).await,
     }))
 }
 
-async fn writable(dir: &PathBuf) -> bool {
+async fn writable(dir: &std::path::Path) -> bool {
     let probe = dir.join(".fafnir-write-test");
-    let ok = tokio::fs::write(&probe, b"").await.is_ok();
+    let ok = tokio::fs::create_dir_all(dir).await.is_ok() && tokio::fs::write(&probe, b"").await.is_ok();
     let _ = tokio::fs::remove_file(&probe).await;
     ok
 }
 
-// Public IP as gluetun sees it; null when there is no tunnel (e.g. running locally).
-async fn vpn_ip(cfg: &Cfg) -> Value {
-    let mut req = reqwest::Client::new().get(format!("{}/v1/publicip/ip", cfg.gluetun_url));
-    if let Some(k) = &cfg.gluetun_key { req = req.header("X-API-Key", k); }
-    match req.timeout(std::time::Duration::from_secs(3)).send().await {
-        Ok(r) if r.status().is_success() => serde_json::from_str(&r.text().await.unwrap_or_default()).unwrap_or(Value::Null),
-        _ => Value::Null,
+async fn get_settings(State(app): State<Arc<App>>) -> Json<Value> {
+    let mut s = app.settings.lock().unwrap().clone();
+    let has_password = !s.proxy.password.is_empty();
+    s.proxy.password.clear(); // never sent back to the browser
+    Json(json!({ "settings": s, "has_password": has_password }))
+}
+
+async fn put_settings(State(app): State<Arc<App>>, Json(mut new): Json<Settings>) -> Res {
+    new.validate().map_err(bad)?;
+    let mut cur = app.settings.lock().unwrap();
+    if new.proxy.password.is_empty() && new.proxy.user == cur.proxy.user { new.proxy.password = cur.proxy.password.clone(); }
+    new.save(&app.data_dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("can't save settings: {e}")))?;
+    *cur = new;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct FolderQuery { #[serde(default)] path: String }
+
+/// Subfolders of DOWNLOAD_ROOT/path, for the folder picker.
+async fn folders(State(app): State<Arc<App>>, Query(q): Query<FolderQuery>) -> Res {
+    let rel = settings::safe_subdir(&q.path).ok_or_else(|| bad("not a folder inside the download root"))?;
+    let mut rd = tokio::fs::read_dir(app.download_root.join(&rel)).await.map_err(|e| bad(format!("can't open folder: {e}")))?;
+    let mut names = vec![];
+    while let Ok(Some(e)) = rd.next_entry().await {
+        if e.file_type().await.is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.') {
+            names.push(e.file_name().to_string_lossy().into_owned());
+        }
     }
+    names.sort_by_key(|n| n.to_lowercase());
+    Ok(Json(json!({ "path": rel, "folders": names })))
+}
+
+/// Saves the provider's WireGuard file where gluetun reads it, then restarts the tunnel.
+async fn put_wireguard(State(app): State<Arc<App>>, body: String) -> Res {
+    if !(body.contains("[Interface]") && body.contains("[Peer]") && body.contains("PrivateKey")) || body.len() > 16_384 {
+        return Err(bad("That doesn't look like a WireGuard file (needs [Interface] with PrivateKey, and [Peer])."));
+    }
+    tokio::fs::create_dir_all(&app.vpn_dir).await.map_err(|e| bad(format!("can't write VPN folder: {e}")))?;
+    let tmp = app.vpn_dir.join("wg0.conf.tmp");
+    tokio::fs::write(&tmp, &body).await.map_err(|e| bad(format!("can't write VPN file: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    tokio::fs::rename(&tmp, app.vpn_dir.join("wg0.conf")).await.map_err(|e| bad(format!("can't write VPN file: {e}")))?;
+    let put = |st: &str| gluetun(&app, reqwest::Method::PUT, "/v1/vpn/status", Some(json!({ "status": st })));
+    let restarted = put("stopped").await.is_some() && put("running").await.is_some();
+    Ok(Json(json!({ "saved": true, "restarted": restarted })))
+}
+
+async fn list_downloads(State(app): State<Arc<App>>) -> Json<Value> {
+    Json(json!(app.downloads.list()))
+}
+
+#[derive(Deserialize)]
+struct AddDownload { url: String }
+
+async fn add_download(State(app): State<Arc<App>>, Json(req): Json<AddDownload>) -> Res {
+    let url: reqwest::Url = req.url.trim().parse().map_err(|_| bad("not a valid link"))?;
+    if !matches!(url.scheme(), "http" | "https") { return Err(bad("only http and https links for now")); }
+    let client = guarded_client(&app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
+    let dir = app.settings.lock().unwrap().download_path(&app.download_root);
+    Ok(Json(json!({ "id": app.downloads.start(client, url, dir) })))
+}
+
+async fn cancel_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>) -> StatusCode {
+    if app.downloads.cancel(id) { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
 }
