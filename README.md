@@ -4,7 +4,7 @@ A download-only file-sharing client, rebuilt from the ideas of Shareaza. It neve
 routes all traffic through a VPN or proxy, and sorts finished videos with FrameFinder's image matching.
 It runs as a Docker Compose stack with a web interface.
 
-Status: step 2 of 4, in progress. HTTP(S) downloads, the download-folder picker and the connection settings work. More networks are coming.
+Status: step 2 of 4, in progress. HTTP(S) and BitTorrent downloads, the download-folder picker and the connection settings work. Gnutella and G2 are next.
 
 ## Layout
 

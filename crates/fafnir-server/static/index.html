@@ -27,6 +27,13 @@ progress{width:120px;accent-color:#e8590c}#msg{min-height:1.5em}
 <table><thead><tr><th>Name</th><th>Progress</th><th>State</th><th></th></tr></thead><tbody id="list"></tbody></table>
 </section>
 
+<section><h2>BitTorrent</h2>
+<p class="muted">Runs only in VPN mode. Fafnir never sends a piece to anyone, so peers may be slow to share with it, and each torrent stops the moment it finishes.</p>
+<form id="tadd"><label style="flex:1">Magnet or .torrent link<input name="link" required placeholder="magnet:?xt=…"></label><button>Add</button>
+<label>or a .torrent file<input type="file" id="tfile" accept=".torrent,application/x-bittorrent"></label></form>
+<table><thead><tr><th>Name</th><th>Progress</th><th>Speed</th><th>Uploaded</th><th></th></tr></thead><tbody id="tlist"></tbody></table>
+</section>
+
 <section><h2>Download folder</h2>
 <p class="muted">Inside the storage mounted at <code>/downloads</code>.</p>
 <form id="folder"><label style="flex:1">Folder<input name="dir" id="dir"></label><button>Save</button></form>
@@ -77,6 +84,14 @@ async function list() {
     <td>${d.state === 'running' ? `<button class="ghost" data-cancel="${d.id}">Cancel</button>` : ''}</td></tr>`).join('');
 }
 
+async function tlist() {
+  const ts = await api('/api/torrents');
+  $('#tlist').innerHTML = ts.map(t => `<tr><td>${esc(t.name)}</td>
+    <td><progress max="${t.size || 1}" value="${t.done}"></progress> ${size(t.done)} / ${size(t.size)}</td>
+    <td>${t.finished ? 'done' : t.error ? `<span class="bad">${esc(t.error)}</span>` : t.mbps != null ? t.mbps.toFixed(2) + ' MiB/s' : esc(t.state)}</td>
+    <td>${size(t.uploaded)}</td><td><button class="ghost" data-tremove="${t.id}">Remove</button></td></tr>`).join('');
+}
+
 async function browse(path) {
   const r = await api('/api/folders?path=' + encodeURIComponent(path));
   const parts = r.path ? r.path.split('/') : [];
@@ -103,12 +118,24 @@ document.addEventListener('click', e => {
   const t = e.target;
   if (t.dataset.go !== undefined) { e.preventDefault(); browse(t.dataset.go); }
   if (t.dataset.pick !== undefined) { $('#dir').value = t.dataset.pick; saveSettings({ download_dir: t.dataset.pick }); }
+  if (t.dataset.tremove) api(`/api/torrents/${t.dataset.tremove}`, { method: 'DELETE' }).then(tlist);
   if (t.dataset.cancel) api(`/api/downloads/${t.dataset.cancel}/cancel`, { method: 'POST' }).then(list);
 });
 $('#add').onsubmit = async e => {
   e.preventDefault();
   try { await api('/api/downloads', json('POST', { url: e.target.url.value })); e.target.reset(); say('Started.', true); list(); }
   catch (err) { say(err.message, false); }
+};
+$('#tadd').onsubmit = async e => {
+  e.preventDefault();
+  try { await api('/api/torrents', json('POST', { link: e.target.link.value })); e.target.link.value = ''; say('Torrent added.', true); tlist(); }
+  catch (err) { say(err.message, false); }
+};
+$('#tfile').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { await api('/api/torrents/file', { method: 'POST', body: f }); say('Torrent added.', true); tlist(); }
+  catch (err) { say(err.message, false); }
+  e.target.value = '';
 };
 $('#folder').onsubmit = e => { e.preventDefault(); saveSettings({ download_dir: $('#dir').value }); };
 $('#conn').onsubmit = e => {
@@ -123,7 +150,7 @@ $('#wg').onsubmit = async e => {
   catch (err) { say(err.message, false); }
 };
 
-loadSettings(); browse(''); status(); list();
-setInterval(list, 1500); setInterval(status, 15000);
+loadSettings(); browse(''); status(); list(); tlist();
+setInterval(list, 1500); setInterval(tlist, 2000); setInterval(status, 15000);
 </script>
 </body></html>

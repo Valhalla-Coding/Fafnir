@@ -2,12 +2,13 @@
 
 mod downloads;
 mod settings;
+mod torrents;
 
 use axum::{
     Json, Router,
     extract::{Path as UrlPath, Query, State},
     http::StatusCode,
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use downloads::Downloads;
 use serde::Deserialize;
@@ -23,6 +24,7 @@ struct App {
     gluetun_key: Option<String>,
     settings: Mutex<Settings>,
     downloads: Arc<Downloads>,
+    torrents: torrents::Torrents,
 }
 
 type Res = Result<Json<Value>, (StatusCode, String)>;
@@ -45,6 +47,7 @@ async fn main() {
         gluetun_url: var("GLUETUN_URL", "http://127.0.0.1:8000"),
         gluetun_key: env::var("GLUETUN_API_KEY").ok().filter(|v| !v.is_empty()),
         downloads: Arc::default(),
+        torrents: Default::default(),
     });
     let router = Router::new()
         .route("/", get(|| async { axum::response::Html(include_str!("../static/index.html")) }))
@@ -55,6 +58,10 @@ async fn main() {
         .route("/api/vpn/{kind}", put(put_vpn_file))
         .route("/api/downloads", get(list_downloads).post(add_download))
         .route("/api/downloads/{id}/cancel", post(cancel_download))
+        .route("/api/torrents", get(list_torrents).post(add_torrent_link))
+        .route("/api/torrents/file", post(add_torrent_file))
+        .route("/api/torrents/{id}", delete(remove_torrent))
+        .layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(app);
     let addr = format!("0.0.0.0:{}", var("PORT", "8080"));
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
@@ -191,4 +198,45 @@ async fn add_download(State(app): State<Arc<App>>, Json(req): Json<AddDownload>)
 
 async fn cancel_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>) -> StatusCode {
     if app.downloads.cancel(id) { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
+}
+
+// ---------- BitTorrent ----------
+
+/// BitTorrent's DHT and UDP trackers can't go through a SOCKS/HTTP proxy, so it only runs inside the VPN.
+async fn torrent_guard(app: &App) -> Result<std::path::PathBuf, (StatusCode, String)> {
+    let s = app.settings.lock().unwrap().clone();
+    if s.mode != Mode::Vpn {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "BitTorrent only runs in VPN mode: parts of it can't go through a proxy.".into()));
+    }
+    if !tunnel_up(app).await {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "The VPN tunnel is not up, so nothing is downloaded. Check Settings > Connection.".into()));
+    }
+    Ok(s.download_path(&app.download_root))
+}
+
+#[derive(Deserialize)]
+struct TorrentLink { link: String }
+
+async fn add_torrent_link(State(app): State<Arc<App>>, Json(req): Json<TorrentLink>) -> Res {
+    let link = req.link.trim();
+    if !(link.starts_with("magnet:") || link.starts_with("http://") || link.starts_with("https://")) {
+        return Err(bad("use a magnet link or an http(s) link to a .torrent file"));
+    }
+    let dir = torrent_guard(&app).await?;
+    app.torrents.add(&app.data_dir, dir, librqbit::AddTorrent::from_url(link.to_string())).await.map(Json).map_err(bad)
+}
+
+async fn add_torrent_file(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Res {
+    if !body.starts_with(b"d") { return Err(bad("that isn't a .torrent file")); }
+    let dir = torrent_guard(&app).await?;
+    app.torrents.add(&app.data_dir, dir, librqbit::AddTorrent::from_bytes(body)).await.map(Json).map_err(bad)
+}
+
+async fn list_torrents(State(app): State<Arc<App>>) -> Json<Value> {
+    Json(json!(app.torrents.list()))
+}
+
+async fn remove_torrent(State(app): State<Arc<App>>, UrlPath(id): UrlPath<usize>) -> Res {
+    app.torrents.remove(id).await.map_err(bad)?;
+    Ok(Json(json!({ "ok": true })))
 }
