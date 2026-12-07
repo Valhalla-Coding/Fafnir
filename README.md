@@ -6,6 +6,12 @@ It runs as a Docker Compose stack with a web interface.
 
 Status: step 2 of 4, in progress. HTTP(S) and BitTorrent downloads, the download-folder picker and the connection settings work. Gnutella and G2 are next.
 
+## Reference sources
+
+Put upstream code to learn from under `reference/` (ignored by git), for example
+`git clone --depth 1 https://github.com/ivan386/Shareaza reference/Shareaza`. The G2 and Gnutella code
+follows Shareaza (GPL-2.0-or-later), so any code ported from there keeps that license.
+
 ## Layout
 
 - `crates/framefinder-core`: FrameFinder's matching code (from the framefinder repo), as a library.

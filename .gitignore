@@ -5,3 +5,5 @@
 # VPN and proxy files, wherever they end up
 *.ovpn
 wg*.conf
+# Read-only upstream sources to learn from (Shareaza etc.); never committed
+/reference/
