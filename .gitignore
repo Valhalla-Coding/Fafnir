@@ -2,3 +2,6 @@
 /data
 /downloads
 .env
+# VPN and proxy files, wherever they end up
+*.ovpn
+wg*.conf

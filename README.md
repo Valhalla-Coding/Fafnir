@@ -21,7 +21,7 @@ cargo run -p fafnir-server      # http://localhost:8080, no VPN
 ```
 
 With the VPN: copy `.env.example` to `.env`, fill it in, put your provider's WireGuard file at `data/vpn/wg0.conf`,
-then `docker compose up -d`.
+then `mkdir -p data/fafnir downloads` (so Docker does not create them as root) and `docker compose up -d`.
 
 ## Settings (environment)
 
