@@ -5,7 +5,6 @@ routes all traffic through a VPN or proxy, and sorts finished videos with FrameF
 It runs as a Docker Compose stack with a web interface.
 
 Status: step 1 of 4. The web page shows the connection, the download folder and ffmpeg status. Networks come in step 2.
-The plan: https://claude.ai/artifact/X9nbKDdRWhqpXHZjbXuJyo
 
 ## Layout
 
