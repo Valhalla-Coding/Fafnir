@@ -108,7 +108,7 @@ async fn gluetun_put(app: &App, path: &str, body: Value) -> Result<String, Strin
 }
 
 fn no_gluetun(app: &App) -> String {
-    format!("gluetun isn't answering at {}. The VPN tunnel runs in the gluetun container that `docker compose up` starts next to Fafnir. Run on its own (cargo run), Fafnir has no tunnel: pick None or a proxy to connect without one.", app.gluetun_url)
+    format!("gluetun isn't answering at {}. With Docker, the gluetun container has stopped or is restarting (docker compose logs gluetun). Run on its own (cargo run), Fafnir has no tunnel at all: pick None or a proxy to connect without one.", app.gluetun_url)
 }
 
 /// Path of the .ovpn inside the gluetun container (compose mounts VPN_DIR at /gluetun/wireguard).
@@ -152,25 +152,31 @@ async fn apply_tunnel(app: &App) {
 /// Logs every change in gluetun's reachability and tunnel state, and sends Fafnir's tunnel settings
 /// each time gluetun (re)appears, so its own VPN_TYPE and start-up files don't matter.
 async fn watch_tunnel(app: Arc<App>) {
-    let mut last = String::from("start");
+    let (mut last, mut misses) = (String::from("start"), 0);
     loop {
         let tunnel = app.settings.lock().unwrap().vpn.clone();
-        let now = if tunnel == Tunnel::None { "off".to_string() } else {
-            match gluetun(&app, reqwest::Method::GET, "/v1/vpn/status", None).await {
+        let mut ip = None;
+        let mut now = if tunnel == Tunnel::None { "off".to_string() } else {
+            match tunnel_state(&app).await {
                 None => "unreachable".into(),
-                Some(v) => v["status"].as_str().unwrap_or("unknown").to_string(),
+                Some((st, i)) if st == "running" => { ip = i; if ip.is_some() { "up".into() } else { "connecting".into() } }
+                Some((st, _)) => st,
             }
         };
+        // gluetun's API starts a few seconds after the container: only a lasting silence counts.
+        misses = if now == "unreachable" { misses + 1 } else { 0 };
+        if now == "unreachable" && misses < 4 && last == "start" { now = last.clone(); }
         if now != last {
             match now.as_str() {
                 "off" => {}
                 "unreachable" => vpn::log("error", no_gluetun(&app)),
-                "running" => {
-                    let ip = gluetun(&app, reqwest::Method::GET, "/v1/publicip/ip", None).await;
-                    let ip = ip.as_ref().and_then(|v| v["public_ip"].as_str().map(|p| format!(", public IP {p} {}", v["country"].as_str().unwrap_or("")))).unwrap_or_default();
-                    vpn::log("info", format!("Tunnel is up{}.", ip.trim_end()));
+                "up" => {
+                    let v = ip.unwrap_or_default();
+                    let place = [v["city"].as_str(), v["country"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+                    vpn::log("info", format!("Tunnel is up: public IP {} {}.", v["public_ip"].as_str().unwrap_or(""), if place.is_empty() { String::new() } else { format!("({place})") }).replace(" .", "."));
                 }
-                st => vpn::log("warn", format!("Tunnel is {st}. The kill switch holds all traffic until it is running.")),
+                "connecting" => vpn::log("warn", "gluetun is trying to connect, but the tunnel isn't up yet. If this lasts, the VPN server may be offline or refusing the login; gluetun's own log (docker compose logs gluetun) says why. The kill switch holds all traffic meanwhile."),
+                st => vpn::log("warn", format!("Tunnel is {st}. The kill switch holds all traffic until it is up.")),
             }
             if last == "unreachable" || last == "start" { if now != "unreachable" && now != "off" { apply_tunnel(&app).await; } }
             last = now;
@@ -179,9 +185,18 @@ async fn watch_tunnel(app: Arc<App>) {
     }
 }
 
+/// gluetun's state: None = not answering; Some((status, public IP info)).
+/// "running" only means gluetun's VPN loop runs (it says so while OpenVPN keeps retrying a dead server);
+/// the tunnel is up once gluetun has also found a public IP through it.
+async fn tunnel_state(app: &App) -> Option<(String, Option<Value>)> {
+    let st = gluetun(app, reqwest::Method::GET, "/v1/vpn/status", None).await?;
+    let st = st["status"].as_str().unwrap_or("unknown").to_string();
+    let ip = if st == "running" { gluetun(app, reqwest::Method::GET, "/v1/publicip/ip", None).await } else { None };
+    Some((st, ip.filter(|v| v["public_ip"].as_str().is_some_and(|p| !p.is_empty()))))
+}
+
 async fn tunnel_up(app: &App) -> bool {
-    gluetun(app, reqwest::Method::GET, "/v1/vpn/status", None).await
-        .is_some_and(|v| v["status"] == "running")
+    tunnel_state(app).await.is_some_and(|(_, ip)| ip.is_some())
 }
 
 const TUNNEL_DOWN: &str = "The VPN tunnel is not up, so nothing is downloaded. Check Settings > Connection.";
@@ -204,15 +219,15 @@ async fn guarded_client(app: &App) -> Result<reqwest::Client, String> {
 async fn status(State(app): State<Arc<App>>) -> Json<Value> {
     let s = app.settings.lock().unwrap().clone();
     let dir = s.download_path(&app.download_root);
-    let g = if s.vpn != Tunnel::None { gluetun(&app, reqwest::Method::GET, "/v1/vpn/status", None).await } else { None };
-    let ip = if s.vpn != Tunnel::None { gluetun(&app, reqwest::Method::GET, "/v1/publicip/ip", None).await } else { None };
+    let g = if s.vpn != Tunnel::None { tunnel_state(&app).await } else { None };
+    let ip = g.as_ref().and_then(|(_, ip)| ip.clone());
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "ffmpeg": framefinder_core::ffmpeg_ok(),
         "mode": s.mode,
         "tunnel": s.vpn,
         "gluetun_ok": g.is_some(),
-        "tunnel_up": g.is_some_and(|v| v["status"] == "running"),
+        "tunnel_up": ip.is_some(),
         "vpn": ip,
         "vpn_files": { "wireguard": app.vpn_dir.join("wg0.conf").exists(), "openvpn": app.vpn_dir.join("custom.ovpn").exists() },
         "hubs": { "g2": app.g2.hub(), "g1": app.g1.hub() },
