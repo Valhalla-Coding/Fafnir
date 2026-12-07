@@ -190,10 +190,14 @@ struct AddDownload { url: String }
 
 async fn add_download(State(app): State<Arc<App>>, Json(req): Json<AddDownload>) -> Res {
     let url: reqwest::Url = req.url.trim().parse().map_err(|_| bad("not a valid link"))?;
-    if !matches!(url.scheme(), "http" | "https") { return Err(bad("only http and https links for now")); }
-    let client = guarded_client(&app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
+    let via = match url.scheme() {
+        "http" | "https" => downloads::Via::Http(guarded_client(&app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?),
+        // FTP opens its own connections, which can't be routed through a proxy, so it is VPN-only like BitTorrent.
+        "ftp" => { torrent_guard(&app).await?; downloads::Via::Ftp }
+        _ => return Err(bad("use an http, https or ftp link")),
+    };
     let dir = app.settings.lock().unwrap().download_path(&app.download_root);
-    Ok(Json(json!({ "id": app.downloads.start(client, url, dir) })))
+    Ok(Json(json!({ "id": app.downloads.start(via, url, dir) })))
 }
 
 async fn cancel_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>) -> StatusCode {
@@ -202,11 +206,12 @@ async fn cancel_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>)
 
 // ---------- BitTorrent ----------
 
-/// BitTorrent's DHT and UDP trackers can't go through a SOCKS/HTTP proxy, so it only runs inside the VPN.
+/// For connections Fafnir can't route through a proxy (BitTorrent's DHT and UDP trackers, FTP data channels):
+/// they only run inside the VPN.
 async fn torrent_guard(app: &App) -> Result<std::path::PathBuf, (StatusCode, String)> {
     let s = app.settings.lock().unwrap().clone();
     if s.mode != Mode::Vpn {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, "BitTorrent only runs in VPN mode: parts of it can't go through a proxy.".into()));
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "BitTorrent and FTP only run in VPN mode: they can't go through a proxy.".into()));
     }
     if !tunnel_up(app).await {
         return Err((StatusCode::SERVICE_UNAVAILABLE, "The VPN tunnel is not up, so nothing is downloaded. Check Settings > Connection.".into()));
