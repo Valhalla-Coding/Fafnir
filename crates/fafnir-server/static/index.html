@@ -2,26 +2,126 @@
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Fafnir</title>
 <style>
-body{font:15px/1.5 system-ui,sans-serif;background:#e9eaec;color:#111;margin:0;display:grid;place-items:center;min-height:100vh}
-main{background:#fff;border:1px solid #c9ccd1;border-radius:10px;padding:28px 32px;min-width:320px}
-h1{margin:0 0 4px;font-size:22px}h1 span{color:#e8590c}
-dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:16px 0 0}dt{color:#555}dd{margin:0;font-weight:600}
-.bad{color:#c92a2a}.good{color:#2b8a3e}
+body{font:15px/1.5 system-ui,sans-serif;background:#e9eaec;color:#111;margin:0;padding:24px}
+main{max-width:860px;margin:0 auto;display:grid;gap:16px}
+section{background:#fff;border:1px solid #c9ccd1;border-radius:10px;padding:18px 22px}
+h1{margin:0;font-size:24px}h1 span{color:#e8590c}h2{margin:0 0 10px;font-size:16px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:0}dt{color:#555}dd{margin:0;font-weight:600}
+.bad{color:#c92a2a}.good{color:#2b8a3e}.muted{color:#666;font-size:13px}
+form{display:flex;flex-wrap:wrap;gap:8px;align-items:end}label{display:grid;font-size:13px;color:#444}
+input,select,textarea{font:inherit;padding:6px 8px;border:1px solid #b5b9bf;border-radius:6px}
+textarea{width:100%;min-height:110px;font-family:ui-monospace,monospace;font-size:12px}
+button{font:inherit;padding:6px 14px;border-radius:6px;border:1px solid #111;background:#111;color:#fff;cursor:pointer}
+button.ghost{background:#fff;color:#111}button:focus-visible,input:focus-visible{outline:2px solid #e8590c;outline-offset:1px}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 4px;border-bottom:1px solid #eee;text-align:left}
+progress{width:120px;accent-color:#e8590c}#msg{min-height:1.5em}
 </style></head>
 <body><main>
-<h1>Faf<span>nir</span></h1><p>Download-only. The full interface arrives in a later step.</p>
-<dl id="s"><dt>Status</dt><dd>Loading…</dd></dl>
+<header><h1>Faf<span>nir</span></h1><p class="muted">Downloads only. Nothing is ever uploaded or shared.</p></header>
+
+<section><h2>Status</h2><dl id="status"><dt>Status</dt><dd>Loading…</dd></dl></section>
+
+<section><h2>Add a download</h2>
+<form id="add"><label style="flex:1">Link (http or https)<input name="url" type="url" required placeholder="https://…"></label><button>Download</button></form>
+<p id="msg" role="status"></p>
+<table><thead><tr><th>Name</th><th>Progress</th><th>State</th><th></th></tr></thead><tbody id="list"></tbody></table>
+</section>
+
+<section><h2>Download folder</h2>
+<p class="muted">Inside the storage mounted at <code>/downloads</code>.</p>
+<form id="folder"><label style="flex:1">Folder<input name="dir" id="dir"></label><button>Save</button></form>
+<p class="muted">Browse: <span id="crumbs"></span></p><div id="subs"></div>
+</section>
+
+<section><h2>Connection</h2>
+<form id="conn">
+<label>Mode<select name="mode"><option value="vpn">VPN (WireGuard through gluetun)</option><option value="socks5">SOCKS5 proxy</option><option value="http">HTTP proxy</option></select></label>
+<label>Proxy host<input name="host"></label><label>Port<input name="port" type="number" min="1" max="65535" style="width:90px"></label>
+<label>User<input name="user" autocomplete="off"></label><label>Password<input name="password" type="password" autocomplete="new-password" id="pw"></label>
+<button>Save</button></form>
+<h2 style="margin-top:16px">WireGuard file</h2>
+<p class="muted">Paste the .conf file from your VPN provider. It is stored for gluetun and never shown again.</p>
+<form id="wg" style="display:block"><textarea name="conf" placeholder="[Interface]&#10;PrivateKey = …&#10;[Peer]&#10;…"></textarea><button>Save and reconnect</button></form>
+</section>
 </main>
 <script>
-fetch('./api/status').then(r => r.json()).then(s => {
-  const ip = s.vpn && s.vpn.public_ip;
-  const esc = v => String(v).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';');
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';');
+const say = (t, ok) => { $('#msg').textContent = t; $('#msg').className = ok ? 'good' : 'bad'; };
+const api = async (path, opt = {}) => {
+  const r = await fetch('.' + path, opt);
+  if (!r.ok) throw new Error(await r.text() || r.statusText);
+  return r.headers.get('content-type')?.includes('json') ? r.json() : null;
+};
+const json = (method, body) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const size = b => b == null ? '?' : b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' kB';
+
+async function status() {
+  const s = await api('/api/status');
   const row = (k, v, ok) => `<dt>${k}</dt><dd class="${ok ? 'good' : 'bad'}">${esc(v)}</dd>`;
-  document.getElementById('s').innerHTML =
-    row('Connection', ip ? `VPN, ${ip}${s.vpn.country ? ' (' + s.vpn.country + ')' : ''}` : 'No VPN tunnel', !!ip) +
-    row('Download folder', `${s.download_root} ${s.download_root_writable ? 'writable' : 'not writable'}`, s.download_root_writable) +
-    row('ffmpeg', s.ffmpeg ? 'found' : 'missing', s.ffmpeg) +
-    row('Version', s.version, true);
-}).catch(() => { document.getElementById('s').innerHTML = '<dt>Status</dt><dd class="bad">Server not answering</dd>'; });
+  const conn = s.mode === 'vpn'
+    ? (s.tunnel_up ? `VPN up${s.vpn?.public_ip ? ', ' + s.vpn.public_ip : ''}${s.vpn?.country ? ' (' + s.vpn.country + ')' : ''}` : 'VPN down, downloads are blocked')
+    : `${s.mode.toUpperCase()} proxy`;
+  $('#status').innerHTML = row('Connection', conn, s.mode !== 'vpn' || s.tunnel_up)
+    + row('Download folder', `${s.download_dir} (${s.download_dir_writable ? 'writable' : 'not writable'})`, s.download_dir_writable)
+    + row('ffmpeg', s.ffmpeg ? 'found' : 'missing', s.ffmpeg) + row('Version', s.version, true);
+}
+
+async function list() {
+  const ds = await api('/api/downloads');
+  $('#list').innerHTML = ds.slice().reverse().map(d => `<tr><td>${esc(d.name)}</td>
+    <td><progress max="${d.size || 1}" value="${d.size ? d.done : 0}"></progress> ${size(d.done)} / ${size(d.size)}</td>
+    <td class="${d.state === 'failed' ? 'bad' : ''}" title="${esc(d.error)}">${esc(d.state)}${d.error ? ': ' + esc(d.error) : ''}</td>
+    <td>${d.state === 'running' ? `<button class="ghost" data-cancel="${d.id}">Cancel</button>` : ''}</td></tr>`).join('');
+}
+
+async function browse(path) {
+  const r = await api('/api/folders?path=' + encodeURIComponent(path));
+  const parts = r.path ? r.path.split('/') : [];
+  $('#crumbs').innerHTML = [`<a href="#" data-go="">downloads</a>`].concat(parts.map((p, i) => `<a href="#" data-go="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`)).join(' / ')
+    + ` <button class="ghost" data-pick="${esc(r.path)}">Use this folder</button>`;
+  $('#subs').innerHTML = r.folders.map(f => `<a href="#" data-go="${esc((r.path ? r.path + '/' : '') + f)}">${esc(f)}</a>`).join(' · ') || '<span class="muted">No subfolders</span>';
+}
+
+let settings;
+async function loadSettings() {
+  const r = await api('/api/settings');
+  settings = r.settings;
+  $('#dir').value = settings.download_dir;
+  const f = $('#conn').elements;
+  f.mode.value = settings.mode; f.host.value = settings.proxy.host; f.port.value = settings.proxy.port || '';
+  f.user.value = settings.proxy.user; $('#pw').placeholder = r.has_password ? '(saved)' : '';
+}
+async function saveSettings(patch) {
+  try { await api('/api/settings', json('PUT', { ...settings, ...patch })); await loadSettings(); say('Saved.', true); status(); }
+  catch (e) { say(e.message, false); }
+}
+
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (t.dataset.go !== undefined) { e.preventDefault(); browse(t.dataset.go); }
+  if (t.dataset.pick !== undefined) { $('#dir').value = t.dataset.pick; saveSettings({ download_dir: t.dataset.pick }); }
+  if (t.dataset.cancel) api(`/api/downloads/${t.dataset.cancel}/cancel`, { method: 'POST' }).then(list);
+});
+$('#add').onsubmit = async e => {
+  e.preventDefault();
+  try { await api('/api/downloads', json('POST', { url: e.target.url.value })); e.target.reset(); say('Started.', true); list(); }
+  catch (err) { say(err.message, false); }
+};
+$('#folder').onsubmit = e => { e.preventDefault(); saveSettings({ download_dir: $('#dir').value }); };
+$('#conn').onsubmit = e => {
+  e.preventDefault(); const f = e.target.elements;
+  saveSettings({ mode: f.mode.value, proxy: { host: f.host.value, port: +f.port.value || 0, user: f.user.value, password: f.password.value } });
+  f.password.value = '';
+};
+$('#wg').onsubmit = async e => {
+  e.preventDefault();
+  try { const r = await api('/api/vpn/wireguard', { method: 'PUT', body: e.target.conf.value }); e.target.reset();
+        say(r.restarted ? 'Saved. Reconnecting the tunnel.' : 'Saved, but gluetun did not answer. Restart Fafnir to use the new file.', r.restarted); }
+  catch (err) { say(err.message, false); }
+};
+
+loadSettings(); browse(''); status(); list();
+setInterval(list, 1500); setInterval(status, 15000);
 </script>
 </body></html>
