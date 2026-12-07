@@ -1,0 +1,21 @@
+# Fafnir without gluetun, for a SOCKS5 or HTTP proxy. Set the proxy in Settings > Connection:
+# until then nothing downloads, and every request afterwards goes through the proxy or fails.
+services:
+  fafnir:
+    image: ghcr.io/valhalla-coding/fafnir:latest
+    build: .
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    cpus: 2
+    ports:
+      - "${FAFNIR_PORT:-8080}:8080"
+    volumes:
+      - ./data/fafnir:/data
+      - ${DOWNLOAD_ROOT_HOST:-./downloads}:/downloads
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 30s
+    restart: unless-stopped

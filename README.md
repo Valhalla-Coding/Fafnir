@@ -4,7 +4,7 @@ A download-only file-sharing client, rebuilt from the ideas of Shareaza. It neve
 routes all traffic through a VPN or proxy, and sorts finished videos with FrameFinder's image matching.
 It runs as a Docker Compose stack with a web interface.
 
-Status: step 1 of 4. The web page shows the connection, the download folder and ffmpeg status. Networks come in step 2.
+Status: step 2 of 4, in progress. HTTP(S) downloads, the download-folder picker and the connection settings work. More networks are coming.
 
 ## Layout
 
@@ -19,8 +19,10 @@ cargo test --workspace          # needs ffmpeg for the ignored end-to-end tests 
 cargo run -p fafnir-server      # http://localhost:8080, no VPN
 ```
 
-With the VPN: copy `.env.example` to `.env`, fill it in, put your provider's WireGuard file at `data/vpn/wg0.conf`,
-then `mkdir -p data/fafnir downloads` (so Docker does not create them as root) and `docker compose up -d`.
+With the VPN: copy `.env.example` to `.env` and fill it in,
+then `mkdir -p data/fafnir downloads` (so Docker does not create them as root) and `docker compose up -d`. Then paste your provider's WireGuard or OpenVPN file in the page.
+
+With a SOCKS5 or HTTP proxy instead: `docker compose -f compose.proxy.yaml up -d`, then set the proxy in the page. Nothing downloads until it is set.
 
 ## Settings (environment)
 
@@ -30,6 +32,8 @@ then `mkdir -p data/fafnir downloads` (so Docker does not create them as root) a
 | `DOWNLOAD_ROOT_HOST` | `./downloads` | Host folder mounted at `/downloads` |
 | `FAFNIR_PORT` | `8080` | Host port for the web page |
 | `DATA_DIR` | `./data` (`/data` in the image) | Fafnir's settings |
+| `VPN_TYPE` | `wireguard` | `wireguard` or `openvpn` |
+| `OPENVPN_USER`, `OPENVPN_PASSWORD` | | Your provider's OpenVPN login |
 | `DOWNLOAD_ROOT` | `./downloads` (`/downloads` in the image) | Where downloads go, inside the container |
 
 ## On Huginn

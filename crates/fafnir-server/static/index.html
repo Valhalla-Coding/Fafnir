@@ -35,13 +35,15 @@ progress{width:120px;accent-color:#e8590c}#msg{min-height:1.5em}
 
 <section><h2>Connection</h2>
 <form id="conn">
-<label>Mode<select name="mode"><option value="vpn">VPN (WireGuard through gluetun)</option><option value="socks5">SOCKS5 proxy</option><option value="http">HTTP proxy</option></select></label>
+<label>Mode<select name="mode"><option value="vpn">VPN (WireGuard or OpenVPN)</option><option value="socks5">SOCKS5 proxy</option><option value="http">HTTP proxy</option></select></label>
 <label>Proxy host<input name="host"></label><label>Port<input name="port" type="number" min="1" max="65535" style="width:90px"></label>
 <label>User<input name="user" autocomplete="off"></label><label>Password<input name="password" type="password" autocomplete="new-password" id="pw"></label>
 <button>Save</button></form>
-<h2 style="margin-top:16px">WireGuard file</h2>
-<p class="muted">Paste the .conf file from your VPN provider. It is stored for gluetun and never shown again.</p>
-<form id="wg" style="display:block"><textarea name="conf" placeholder="[Interface]&#10;PrivateKey = …&#10;[Peer]&#10;…"></textarea><button>Save and reconnect</button></form>
+<h2 style="margin-top:16px">VPN file</h2>
+<p class="muted">Paste the file from your VPN provider. It is stored for gluetun and never shown again.
+OpenVPN also needs <code>VPN_TYPE=openvpn</code> and your provider login in the app's settings on Huginn.</p>
+<form id="wg" style="display:block"><label>Type<select name="kind"><option value="wireguard">WireGuard (.conf)</option><option value="openvpn">OpenVPN (.ovpn)</option></select></label>
+<textarea name="conf" placeholder="[Interface]&#10;PrivateKey = …&#10;[Peer]&#10;…"></textarea><button>Save and reconnect</button></form>
 </section>
 </main>
 <script>
@@ -116,7 +118,7 @@ $('#conn').onsubmit = e => {
 };
 $('#wg').onsubmit = async e => {
   e.preventDefault();
-  try { const r = await api('/api/vpn/wireguard', { method: 'PUT', body: e.target.conf.value }); e.target.reset();
+  try { const r = await api('/api/vpn/' + e.target.kind.value, { method: 'PUT', body: e.target.conf.value }); e.target.reset();
         say(r.restarted ? 'Saved. Reconnecting the tunnel.' : 'Saved, but gluetun did not answer. Restart Fafnir to use the new file.', r.restarted); }
   catch (err) { say(err.message, false); }
 };

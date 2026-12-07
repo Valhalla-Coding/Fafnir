@@ -52,7 +52,7 @@ async fn main() {
         .route("/api/status", get(status))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/folders", get(folders))
-        .route("/api/vpn/wireguard", put(put_wireguard))
+        .route("/api/vpn/{kind}", put(put_vpn_file))
         .route("/api/downloads", get(list_downloads).post(add_download))
         .route("/api/downloads/{id}/cancel", post(cancel_download))
         .with_state(app);
@@ -149,20 +149,26 @@ async fn folders(State(app): State<Arc<App>>, Query(q): Query<FolderQuery>) -> R
     Ok(Json(json!({ "path": rel, "folders": names })))
 }
 
-/// Saves the provider's WireGuard file where gluetun reads it, then restarts the tunnel.
-async fn put_wireguard(State(app): State<Arc<App>>, body: String) -> Res {
-    if !(body.contains("[Interface]") && body.contains("[Peer]") && body.contains("PrivateKey")) || body.len() > 16_384 {
-        return Err(bad("That doesn't look like a WireGuard file (needs [Interface] with PrivateKey, and [Peer])."));
+/// Saves the provider's VPN file where gluetun reads it, then restarts the tunnel.
+/// OpenVPN also needs VPN_TYPE=openvpn (and OPENVPN_USER/OPENVPN_PASSWORD) in the stack's .env, which only a restart applies.
+async fn put_vpn_file(State(app): State<Arc<App>>, UrlPath(kind): UrlPath<String>, body: String) -> Res {
+    let (file, ok) = match kind.as_str() {
+        "wireguard" => ("wg0.conf", body.contains("[Interface]") && body.contains("[Peer]") && body.contains("PrivateKey")),
+        "openvpn" => ("custom.ovpn", body.lines().any(|l| l.trim_start().starts_with("remote "))),
+        _ => return Err((StatusCode::NOT_FOUND, "unknown VPN type".into())),
+    };
+    if !ok || body.len() > 65_536 {
+        return Err(bad(format!("That doesn't look like a {kind} file from a VPN provider.")));
     }
     tokio::fs::create_dir_all(&app.vpn_dir).await.map_err(|e| bad(format!("can't write VPN folder: {e}")))?;
-    let tmp = app.vpn_dir.join("wg0.conf.tmp");
+    let tmp = app.vpn_dir.join(format!("{file}.tmp"));
     tokio::fs::write(&tmp, &body).await.map_err(|e| bad(format!("can't write VPN file: {e}")))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt; // holds the private key
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
-    tokio::fs::rename(&tmp, app.vpn_dir.join("wg0.conf")).await.map_err(|e| bad(format!("can't write VPN file: {e}")))?;
+    tokio::fs::rename(&tmp, app.vpn_dir.join(file)).await.map_err(|e| bad(format!("can't write VPN file: {e}")))?;
     let put = |st: &str| gluetun(&app, reqwest::Method::PUT, "/v1/vpn/status", Some(json!({ "status": st })));
     let restarted = put("stopped").await.is_some() && put("running").await.is_some();
     Ok(Json(json!({ "saved": true, "restarted": restarted })))
