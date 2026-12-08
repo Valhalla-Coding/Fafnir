@@ -7,8 +7,10 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, sync::mpsc, time::timeout};
 
-/// How many hubs (G2) or ultrapeers (G1) a leaf keeps open, as Shareaza and gtk-gnutella do.
-pub const KEEP: usize = 3;
+/// Shareaza's leaf defaults (Settings.cpp): Gnutella2.NumHubs 2, Gnutella1.NumHubs 3, Gnutella.HostCacheSize 1024.
+const G2_HUBS: usize = 2;
+const G1_HUBS: usize = 3;
+const HOST_CACHE: usize = 1024;
 
 struct Link { addr: String, agent: String, tx: mpsc::Sender<Vec<u8>> }
 
@@ -17,7 +19,7 @@ pub struct G2 {
     g1: bool,
     links: Mutex<Vec<Link>>,
     /// Hosts to try, newest first: from caches, saved lists and handshake X-Try headers.
-    known: Mutex<std::collections::VecDeque<String>>,
+    known: std::sync::Arc<Mutex<std::collections::VecDeque<String>>>,
     /// One connecting round at a time.
     busy: tokio::sync::Mutex<()>,
     searches: std::sync::Arc<Mutex<HashMap<[u8; 16], (String, Vec<Hit>)>>>,
@@ -39,17 +41,15 @@ impl G2 {
         l.iter().map(|k| format!("{} ({})", k.addr, k.agent)).collect()
     }
 
-    fn learn(&self, hosts: impl IntoIterator<Item = String>) {
-        let mut k = self.known.lock().unwrap();
-        for h in hosts { if !k.contains(&h) { k.push_front(h); } }
-        k.truncate(500);
-    }
+    fn keep(&self) -> usize { if self.g1 { G1_HUBS } else { G2_HUBS } }
 
-    /// Tops up to KEEP connections. Called every few seconds while the connection guard allows traffic,
+    fn learn(&self, hosts: impl IntoIterator<Item = String>) { learn(&self.known, hosts) }
+
+    /// Tops up to Shareaza's hub count (G2 2, G1 3). Called every few seconds while the connection guard allows traffic,
     /// and before a search when nothing is open.
     pub async fn maintain(&self, settings: &crate::settings::Settings, http: &reqwest::Client, data_dir: &std::path::Path) -> Result<(), String> {
         let Ok(_round) = self.busy.try_lock() else { return Ok(()) };
-        if self.hubs().len() >= KEEP { return Ok(()); }
+        if self.hubs().len() >= self.keep() { return Ok(()); }
         if self.known.lock().unwrap().is_empty() {
             let saved = std::fs::read_to_string(self.file(data_dir)).unwrap_or_default();
             self.learn(saved.lines().rev().map(str::to_string));
@@ -58,7 +58,7 @@ impl G2 {
         if self.known.lock().unwrap().is_empty() { return Err(format!("No {} host list could be fetched from the web caches.", self.net())); }
         // try a few hosts at once; each answer can teach more hosts (X-Try)
         for _ in 0..5 {
-            let want = KEEP - self.hubs().len();
+            let want = self.keep().saturating_sub(self.hubs().len());
             if want == 0 { break; }
             let open: Vec<String> = self.links.lock().unwrap().iter().map(|k| k.addr.clone()).collect();
             let batch: Vec<String> = { let mut k = self.known.lock().unwrap(); let mut b = vec![]; while b.len() < want * 3 { match k.pop_front() { Some(h) if !open.contains(&h) => b.push(h), Some(_) => {}, None => break } } b };
@@ -99,7 +99,7 @@ impl G2 {
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
         let (mut rd, mut wr) = tokio::io::split(s);
         tokio::spawn(async move { while let Some(b) = rx.recv().await { if wr.write_all(&b).await.is_err() { break; } } });
-        let (searches, pong, is_g1) = (self.searches.clone(), tx.clone(), self.g1);
+        let (searches, pong, is_g1, known) = (self.searches.clone(), tx.clone(), self.g1, self.known.clone());
         tokio::spawn(async move {
             let mut buf = rest;
             let add = |guid, hits: Vec<Hit>| if let Some(s) = searches.lock().unwrap().get_mut(&guid) { s.1.extend(hits); };
@@ -125,6 +125,7 @@ impl G2 {
                             match p.name.as_slice() {
                                 b"PI" => { let _ = pong.send(Packet::new("PO").encode()).await; }
                                 b"QH2" => if let Some((guid, hits)) = parse_qh2(&p) { add(guid, hits) },
+                                b"KHL" => learn(&known, khl_hubs(&p)), // the hub's neighbours and cached hubs, as Shareaza learns them
                                 _ => {}
                             }
                         }
@@ -169,6 +170,19 @@ impl G2 {
     pub fn hit(&self, id: &str, i: usize) -> Option<Hit> {
         self.searches.lock().unwrap().get(&unhex(id)?)?.1.get(i).cloned()
     }
+}
+
+fn learn(known: &Mutex<std::collections::VecDeque<String>>, hosts: impl IntoIterator<Item = String>) {
+    let mut k = known.lock().unwrap();
+    for h in hosts { if !k.contains(&h) { k.push_front(h); } }
+    k.truncate(HOST_CACHE);
+}
+
+/// KHL children NH (neighbour hub) and CH (cached hub): payload starts with IPv4 (4 bytes) and port (2 bytes, LE).
+fn khl_hubs(p: &Packet) -> Vec<String> {
+    p.children.iter().filter(|c| c.name == b"NH" || c.name == b"CH").filter(|c| c.payload.len() >= 6)
+        .map(|c| format!("{}.{}.{}.{}:{}", c.payload[0], c.payload[1], c.payload[2], c.payload[3], u16::from_le_bytes([c.payload[4], c.payload[5]])))
+        .collect()
 }
 
 fn random_guid() -> [u8; 16] {
@@ -317,6 +331,12 @@ mod tests {
         assert_eq!(g.hubs(), [format!("{good_addr} (Good)")]);
         assert!(std::fs::read_to_string(dir.join("hosts-g2.txt")).unwrap().contains(&good_addr));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn khl_lists_hubs() {
+        let p = Packet::new("KHL").child(Packet::new("NH").with_payload(vec![1, 2, 3, 4, 0xBA, 0x18])).child(Packet::new("CH").with_payload(vec![5, 6, 7, 8, 0xBA, 0x18, 0, 0, 0, 0])).child(Packet::new("TS"));
+        assert_eq!(khl_hubs(&p), ["1.2.3.4:6330", "5.6.7.8:6330"]);
     }
 
     #[test]
