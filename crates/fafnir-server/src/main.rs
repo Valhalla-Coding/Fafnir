@@ -120,9 +120,9 @@ fn no_gluetun(app: &App) -> String {
     format!("gluetun isn't answering at {}. With Docker, the gluetun container has stopped or is restarting (docker compose logs gluetun). Run on its own (cargo run), Fafnir has no tunnel at all: pick None or a proxy to connect without one.", app.gluetun_url)
 }
 
-/// Path of the .ovpn inside the gluetun container (compose mounts VPN_DIR at /gluetun/wireguard).
-const GLUETUN_OVPN: &str = "/gluetun/wireguard/custom.ovpn";
-const GLUETUN_AUTO_OVPN: &str = "/gluetun/wireguard/auto.ovpn";
+/// VPN_DIR as gluetun sees it (compose mounts it at /gluetun/wireguard). boot.ovpn there is the last OpenVPN
+/// file Fafnir chose, which gluetun loads when it starts (OPENVPN_CUSTOM_CONFIG), so a restart reuses a working one.
+const GLUETUN_DIR: &str = "/gluetun/wireguard";
 
 fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap_or(path))?;
@@ -150,13 +150,19 @@ async fn apply_tunnel(app: &App) {
         Tunnel::Auto => {
             let next = app.auto.lock().unwrap().next(&s.auto_country);
             let Some(srv) = next else { return vpn::log("warn", "Auto: no VPN Gate servers are known yet. Pick OpenVPN with one .ovpn file once; while that tunnel is up Fafnir fetches the list."); };
-            if let Err(e) = write_private(&app.vpn_dir.join("auto.ovpn"), &srv.ovpn) { return vpn::log("error", format!("Auto: can't save the server's file: {e}")); }
+            // a new file name per server: gluetun ignores a settings update whose fields are all equal ("settings left unchanged")
+            let file = format!("auto-{}.ovpn", srv.ip);
+            if let Ok(rd) = std::fs::read_dir(&app.vpn_dir) {
+                for e in rd.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.starts_with("auto") && n.ends_with(".ovpn") && n != file { let _ = std::fs::remove_file(e.path()); } }
+            }
+            if let Err(e) = write_private(&app.vpn_dir.join(&file), &srv.ovpn).and_then(|_| write_private(&app.vpn_dir.join("boot.ovpn"), &srv.ovpn)) { return vpn::log("error", format!("Auto: can't save the server's file: {e}")); }
             vpn::log("info", format!("Auto: trying {} {} (score {}, ping {} ms, {:.0} Mbit/s).", srv.country, srv.ip, srv.score, srv.ping, srv.speed as f64 / 1e6));
-            json!({ "type": "openvpn", "openvpn": { "config_file_path": GLUETUN_AUTO_OVPN, "user": "vpn", "password": "vpn" } })
+            json!({ "type": "openvpn", "openvpn": { "config_file_path": format!("{GLUETUN_DIR}/{file}"), "user": "vpn", "password": "vpn" } })
         }
         Tunnel::Openvpn => {
-            if !app.vpn_dir.join("custom.ovpn").exists() { return vpn::log("warn", "OpenVPN is picked but no .ovpn file is saved yet. Choose one above."); }
-            json!({ "type": "openvpn", "openvpn": { "config_file_path": GLUETUN_OVPN, "user": s.openvpn_user, "password": s.openvpn_password } })
+            let Ok(conf) = std::fs::read_to_string(app.vpn_dir.join("custom.ovpn")) else { return vpn::log("warn", "OpenVPN is picked but no .ovpn file is saved yet. Choose one above."); };
+            let _ = write_private(&app.vpn_dir.join("boot.ovpn"), &conf);
+            json!({ "type": "openvpn", "openvpn": { "config_file_path": format!("{GLUETUN_DIR}/custom.ovpn"), "user": s.openvpn_user, "password": s.openvpn_password } })
         }
     };
     let name = match s.vpn { Tunnel::Wireguard => "WireGuard", Tunnel::Auto => "Auto (VPN Gate)", _ => "OpenVPN" };
@@ -365,6 +371,7 @@ async fn put_vpn_file(State(app): State<Arc<App>>, UrlPath(kind): UrlPath<String
     if !ok || body.len() > 65_536 {
         return Err(bad(format!("That doesn't look like a {kind} file from a VPN provider.")));
     }
+    let body = if kind == "openvpn" { remote_ips(&body).await.map_err(bad)? } else { body };
     tokio::fs::create_dir_all(&app.vpn_dir).await.map_err(|e| bad(format!("can't write VPN folder: {e}")))?;
     let tmp = app.vpn_dir.join(format!("{file}.tmp"));
     tokio::fs::write(&tmp, &body).await.map_err(|e| bad(format!("can't write VPN file: {e}")))?;
@@ -379,6 +386,27 @@ async fn put_vpn_file(State(app): State<Arc<App>>, UrlPath(kind): UrlPath<String
         vpn::log("warn", format!("The tunnel isn't set to {kind}, so the file is kept for later."));
     } else { apply_tunnel(&app).await; }
     Ok(Json(json!({ "saved": true })))
+}
+
+/// gluetun accepts only IP addresses on `remote` lines; VPN Gate's own files use host names. Looked up now,
+/// which works while the tunnel is up or there is none (the kill switch blocks DNS otherwise).
+async fn remote_ips(ovpn: &str) -> Result<String, String> {
+    let mut out = String::new();
+    for line in ovpn.lines() {
+        let mut w = line.split_whitespace();
+        if let (Some("remote"), Some(host), port) = (w.next(), w.next(), w.next()) {
+            if host.parse::<std::net::IpAddr>().is_err() {
+                let p: u16 = port.and_then(|p| p.parse().ok()).unwrap_or(1194);
+                let ip = tokio::net::lookup_host((host, p)).await.ok().and_then(|mut a| a.find(|a| a.is_ipv4()))
+                    .ok_or(format!("The file names its server as {host}, but gluetun needs an IP address, and the name couldn't be looked up right now. Replace {host} on the remote line with the server's IP address and upload it again."))?;
+                vpn::log("info", format!("The file's server {host} is {}; saved with that IP address, as gluetun needs.", ip.ip()));
+                out.push_str(&line.replacen(host, &ip.ip().to_string(), 1)); out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line); out.push('\n');
+    }
+    Ok(out)
 }
 
 async fn vpngate_list(State(app): State<Arc<App>>) -> Json<Value> {
@@ -571,4 +599,14 @@ async fn g2_download(State(app): State<Arc<App>>, UrlPath(net): UrlPath<String>,
     let settings = app.settings.lock().unwrap().clone();
     let target = downloads::Target { incomplete: settings.incomplete_path(&app.download_root), root: app.download_root.clone(), settings, sha1: hit.sha1 };
     Ok(Json(json!({ "id": app.downloads.start(downloads::Via::Http(client), url, Some(&hit.name), target, app.limiter.clone()) })))
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn remote_hosts_become_ips() {
+        let out = super::remote_ips("dev tun\nremote localhost 1194\nremote 1.2.3.4 443\n").await.unwrap();
+        assert_eq!(out, "dev tun\nremote 127.0.0.1 1194\nremote 1.2.3.4 443\n");
+        assert!(super::remote_ips("remote no-such-host.invalid 1\n").await.is_err());
+    }
 }
