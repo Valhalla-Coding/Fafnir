@@ -29,7 +29,7 @@ impl G2 {
         let mut link = self.link.lock().await;
         if let Some(tx) = link.as_ref().filter(|tx| !tx.is_closed()) { return Ok(tx.clone()); }
         let mut hubs = vec![];
-        for c in g2::CACHES {
+        for c in if self.g1 { g2::G1_CACHES } else { g2::CACHES } {
             let url = format!("{c}?get=1&net={}&client=FAFN&version={}", if self.g1 { "gnutella" } else { "gnutella2" }, env!("CARGO_PKG_VERSION"));
             if let Ok(Ok(r)) = timeout(Duration::from_secs(10), http.get(&url).send()).await {
                 hubs.extend(parse_gwc(&r.text().await.unwrap_or_default()));

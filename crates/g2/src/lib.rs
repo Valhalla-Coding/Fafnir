@@ -16,6 +16,14 @@ pub const CACHES: &[&str] = &[
     "http://gwc.centrump2p.com/skulls.php", "http://disobscure.velum-ultra.com/skulls.php",
 ];
 
+/// Gnutella (G1) caches from the same file ("1" and "M" lines): dyslexicfish serves G1 on 3558, G2 on 3559.
+pub const G1_CACHES: &[&str] = &[
+    "http://uk.gnutella.dyslexicfish.net:3558/", "http://useast.gnutella.dyslexicfish.net:3558/",
+    "http://uswest.gnutella.dyslexicfish.net:3558/", "http://au.gnutella.dyslexicfish.net:3558/",
+    "http://gwc.centrump2p.com/skulls.php", "http://disobscure.velum-ultra.com/skulls.php",
+    "http://gwctest.zapto.org:1337/", "http://tenafly5k.com/gwc/skulls.php",
+];
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Packet {
     pub name: Vec<u8>,

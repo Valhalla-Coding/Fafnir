@@ -127,9 +127,12 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, user_agent:
 }
 
 /// Hub addresses (ip:port) from a GWebCache answer.
+/// Hosts from a cache's answer: GWC v2 `H|ip:port|...` lines, or v1 bare `ip:port` lines.
 pub fn parse_gwc(body: &str) -> Vec<String> {
-    body.lines().filter_map(|l| l.strip_prefix("h|").or_else(|| l.strip_prefix("H|")))
-        .filter_map(|l| l.split('|').next()).map(str::to_string).collect()
+    body.lines().map(str::trim).filter_map(|l| match l.strip_prefix("h|").or_else(|| l.strip_prefix("H|")) {
+        Some(v2) => v2.split('|').next(),
+        None => l.parse::<std::net::SocketAddrV4>().is_ok().then_some(l),
+    }).map(str::to_string).collect()
 }
 
 #[cfg(test)]
@@ -184,5 +187,10 @@ mod tests {
     #[test]
     fn gwc_lines() {
         assert_eq!(parse_gwc("h|1.2.3.4:6346|100\ni|pong|x\nH|5.6.7.8:1\n"), vec!["1.2.3.4:6346", "5.6.7.8:1"]);
+    }
+
+    #[test]
+    fn gwc_v1_and_v2() {
+        assert_eq!(parse_gwc("H|1.2.3.4:6346|100\n5.6.7.8:6347\nU|http://x/\nERROR\n"), ["1.2.3.4:6346", "5.6.7.8:6347"]);
     }
 }
