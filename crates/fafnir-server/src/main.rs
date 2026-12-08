@@ -149,8 +149,7 @@ async fn apply_tunnel(app: &App) {
             },
         },
         Tunnel::Auto => {
-            let next = app.auto.lock().unwrap().next(&s.auto_country);
-            let Some(srv) = next else { return vpn::log("warn", "Auto: no VPN Gate servers are known yet. Pick OpenVPN with one .ovpn file once; while that tunnel is up Fafnir fetches the list."); };
+            let Some(srv) = auto_pick(app, &s).await else { return vpn::log("warn", "Auto: no VPN Gate servers are known yet. Pick OpenVPN with one .ovpn file once; while that tunnel is up Fafnir fetches the list."); };
             // a new file name per server: gluetun ignores a settings update whose fields are all equal ("settings left unchanged")
             let file = format!("auto-{}.ovpn", srv.ip);
             if let Ok(rd) = std::fs::read_dir(&app.vpn_dir) {
@@ -241,6 +240,26 @@ async fn auto_tick(app: &Arc<App>, up: bool) {
         let app = app.clone();
         tokio::spawn(async move { refresh_vpngate(&app).await });
     }
+}
+
+/// Tests the best `auto_check` servers at once (TCP connect to their OpenVPN port, 5 s) and takes the
+/// quickest that answered. If none answered (or they're all UDP), the best by VPN Gate's score.
+/// Tests only get out while a tunnel is up: with it down, gluetun's kill switch blocks them.
+async fn auto_pick(app: &App, s: &settings::Settings) -> Option<vpngate::Server> {
+    let cands = app.auto.lock().unwrap().candidates(&s.auto_country, s.auto_check as usize);
+    let tests = cands.iter().map(|c| async move {
+        let addr = c.tcp_addr()?;
+        let t = std::time::Instant::now();
+        tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::TcpStream::connect(addr)).await.ok()?.ok()?;
+        Some(t.elapsed())
+    });
+    let times = futures::future::join_all(tests).await;
+    let answered = times.iter().filter(|t| t.is_some()).count();
+    let best = cands.iter().zip(&times).filter_map(|(c, t)| Some((t.as_ref()?, c))).min_by_key(|(t, _)| **t).map(|(_, c)| c.clone());
+    if cands.len() > 1 { vpn::log("info", format!("Auto: tested {} servers, {answered} answered.", cands.len())); }
+    let srv = best.or_else(|| cands.first().cloned())?;
+    app.auto.lock().unwrap().use_server(&srv);
+    Some(srv)
 }
 
 async fn refresh_vpngate(app: &App) {
@@ -425,9 +444,14 @@ async fn vpngate_list(State(app): State<Arc<App>>) -> Json<Value> {
     Json(json!({ "count": a.list.len(), "countries": countries, "servers": top, "current": a.current.as_ref().map(|(ip, _)| ip) }))
 }
 
+/// Refresh: fetch a fresh list (only possible while the tunnel is up), then test and switch.
 async fn vpngate_next(State(app): State<Arc<App>>) -> Json<Value> {
+    vpn::log("info", "Auto: refreshing, as asked.");
+    if tunnel_state(&app).await.is_some_and(|(st, ip)| st == "running" && ip.is_some()) {
+        app.auto.lock().unwrap().fetched = Some(std::time::Instant::now());
+        refresh_vpngate(&app).await;
+    }
     { let mut a = app.auto.lock().unwrap(); if let Some((ip, _)) = a.current.clone() { a.bad.insert(ip); } }
-    vpn::log("info", "Auto: skipping to the next server, as asked.");
     apply_tunnel(&app).await;
     Json(json!({ "ok": true }))
 }

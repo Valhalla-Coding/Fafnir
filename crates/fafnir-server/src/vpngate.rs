@@ -47,13 +47,22 @@ impl Auto {
         Auto { list, ..Default::default() }
     }
 
-    /// Best server not yet failed, in `cc` if set (two-letter code; empty = any country).
-    pub fn next(&mut self, cc: &str) -> Option<Server> {
+    /// The `n` best servers not yet failed, in `cc` if set (two-letter code; empty = any country).
+    pub fn candidates(&mut self, cc: &str, n: usize) -> Vec<Server> {
         let fits = |s: &&Server| cc.is_empty() || s.cc.eq_ignore_ascii_case(cc);
         if !self.list.iter().filter(fits).any(|s| !self.bad.contains(&s.ip)) { self.bad.clear(); }
-        let s = self.list.iter().filter(fits).find(|s| !self.bad.contains(&s.ip))?.clone();
-        self.current = Some((s.ip.clone(), Instant::now()));
-        Some(s)
+        self.list.iter().filter(fits).filter(|s| !self.bad.contains(&s.ip)).take(n.max(1)).cloned().collect()
+    }
+
+    pub fn use_server(&mut self, s: &Server) { self.current = Some((s.ip.clone(), Instant::now())); }
+}
+
+impl Server {
+    /// `ip:port` of the server's OpenVPN TCP listener; None for UDP servers, which can't be tested by connecting.
+    pub fn tcp_addr(&self) -> Option<String> {
+        if !self.ovpn.lines().any(|l| l.split_whitespace().eq(["proto", "tcp"]) || l.split_whitespace().eq(["proto", "tcp-client"])) { return None; }
+        let port = self.ovpn.lines().find_map(|l| l.strip_prefix("remote "))?.split_whitespace().nth(1)?;
+        Some(format!("{}:{}", self.ip, port))
     }
 }
 
@@ -106,11 +115,14 @@ mod tests {
         assert_eq!(l.iter().map(|s| s.ip.as_str()).collect::<Vec<_>>(), ["5.6.7.8", "1.2.3.4"]);
         assert!(!l[0].ovpn.contains("evil") && !l[0].ovpn.contains("script-security"));
         assert!(l[0].ovpn.contains("<ca>\nX\n</ca>") && l[0].ovpn.ends_with("auth-user-pass\n"));
+        assert_eq!(l[0].tcp_addr().as_deref(), Some("5.6.7.8:443"));
         let mut a = Auto { list: l, ..Default::default() };
-        assert_eq!(a.next("jp").unwrap().ip, "1.2.3.4");
+        let ips = |v: Vec<Server>| v.into_iter().map(|s| s.ip).collect::<Vec<_>>();
+        assert_eq!(ips(a.candidates("jp", 5)), ["1.2.3.4"]);
+        assert_eq!(ips(a.candidates("", 5)), ["5.6.7.8", "1.2.3.4"]);
         a.bad.insert("5.6.7.8".into());
-        assert_eq!(a.next("").unwrap().ip, "1.2.3.4");
+        assert_eq!(ips(a.candidates("", 1)), ["1.2.3.4"]);
         a.bad.insert("1.2.3.4".into());
-        assert_eq!(a.next("").unwrap().ip, "5.6.7.8"); // all failed: start the round over
+        assert_eq!(ips(a.candidates("", 1)), ["5.6.7.8"]); // all failed: start the round over
     }
 }

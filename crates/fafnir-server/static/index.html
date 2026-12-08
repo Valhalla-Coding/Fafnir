@@ -373,8 +373,8 @@ dialog::backdrop{background:var(--scrim)}
           <button class="btn" style="align-self:flex-start">Save login and reconnect</button>
         </form>
         <div id="autobox" style="display:flex;flex-direction:column;gap:10px" hidden>
-          <p class="muted" style="margin:0">Fafnir picks the best of <a href="https://www.vpngate.net/" target="_blank" rel="noopener">VPN Gate</a>'s free volunteer servers, and moves to the next one when a server doesn't connect within 45 seconds or drops. The list refreshes through the tunnel every few hours. Volunteer servers are free but slow and may log traffic.</p>
-          <div class="row"><label for="acountry">Country</label><select id="acountry" class="f"></select><span class="grow"></span><button type="button" class="btn" data-act="autonext">Next server</button></div>
+          <p class="muted" style="margin:0">Fafnir picks the best of <a href="https://www.vpngate.net/" target="_blank" rel="noopener">VPN Gate</a>'s free volunteer servers, and moves on when a server doesn't connect within 45 seconds or drops. Each time it picks, it tests several servers at once and takes the quickest that answers. Refresh fetches a new list and picks again. Tests and the list only get through while a tunnel is up. Volunteer servers are free but slow and may log traffic.</p>
+          <div class="row"><label for="acountry">Country</label><select id="acountry" class="f"></select><span class="grow"></span><label for="acheck">Test at once</label><input id="acheck" class="f mono" type="number" min="1" max="30" style="width:5em"><button type="button" class="btn" data-act="autonext">Refresh</button></div>
           <div class="grid" style="max-height:280px"><table class="tb"><thead><tr><th>Server</th><th>Country</th><th class="r">Score</th><th class="r">Ping</th><th class="r">Speed</th><th></th></tr></thead><tbody id="arows2"></tbody></table><p class="empty" id="aempty2">No servers known yet.</p></div>
           <p class="muted" style="margin:0" id="anote"></p>
         </div>
@@ -573,8 +573,10 @@ async function drawAuto() {
   if (document.activeElement !== sel) sel.innerHTML = `<option value="">Any country (${a.count} servers)</option>` + a.countries.map(([cc, n]) => `<option value="${esc(cc)}" ${cc === settings.auto_country ? 'selected' : ''}>${esc(n)}</option>`).join('');
   $('#arows2').innerHTML = a.servers.map(v => `<tr><td class="mono">${esc(v.ip)}</td><td>${esc(v.country)}</td><td class="r mono">${v.score.toLocaleString()}</td><td class="r mono">${v.ping} ms</td><td class="r mono">${(v.speed / 1e6).toFixed(0)} Mbit/s</td><td>${v.ip === a.current ? (st.tunnel_up ? '<span class="ok">In use</span>' : 'Connecting') : v.failed ? '<span class="muted">Failed, skipped</span>' : ''}</td></tr>`).join('');
   $('#aempty2').hidden = a.servers.length > 0;
+  if (document.activeElement !== $('#acheck')) $('#acheck').value = settings.auto_check;
   $('#anote').textContent = a.count ? '' : 'No list yet. Pick OpenVPN with any working .ovpn once; Auto fetches the list while that tunnel is up.';
 }
+$('#acheck').onchange = e => save({ auto_check: Math.min(30, Math.max(1, +e.target.value || 5)) }, 'Saved.');
 $('#acountry').onchange = e => save({ auto_country: e.target.value }, 'Country saved. Switching servers.').then(drawLog);
 
 // connection log
@@ -775,7 +777,7 @@ document.addEventListener('click', e => {
   if (d.dir !== undefined) browse(d.dir);
   switch (d.act) {
     case 'newtab': newTab(); break;
-    case 'autonext': run(api('/api/vpngate/next', { method: 'POST' }), 'Moving to the next server.').then(() => { drawLog(); drawAuto(); }); break;
+    case 'autonext': run(api('/api/vpngate/next', { method: 'POST' }), 'Refreshing: fetching the list, testing servers and switching.').then(() => { drawLog(); drawAuto(); }); break;
     case 'retryall': Promise.all(failedIds.map(id => api(`/api/downloads/${id}/retry`, { method: 'POST' }).catch(() => null))).then(() => { say('Trying the failed downloads again.'); lists(); }); break;
     case 'clearfailed': Promise.all(failedIds.map(id => api(`/api/downloads/${id}`, { method: 'DELETE' }).catch(() => null))).then(lists); break;
     case 'reconnect': run(api('/api/vpn/reconnect', { method: 'POST' }), 'Reconnecting. The log in Settings › Connection shows how it goes.').then(() => { drawLog(); setTimeout(status, 3000); }); break;
