@@ -272,18 +272,20 @@ async fn auto_pick(app: &App, s: &settings::Settings) -> Option<vpngate::Server>
 }
 
 async fn refresh_vpngate(app: &App) {
-    let Ok(client) = guarded_client(app).await else { return };
+    let client = match guarded_client(app).await { Ok(c) => c, Err(e) => return vpn::log("warn", format!("Auto: can't fetch VPN Gate's list: {e}")) };
+    let mut why = Vec::new();
     for url in vpngate::LIST_URLS {
-        let Ok(r) = client.get(*url).timeout(std::time::Duration::from_secs(60)).send().await else { continue };
-        let Ok(text) = r.text().await else { continue };
+        let r = match client.get(*url).timeout(std::time::Duration::from_secs(60)).send().await { Ok(r) => r, Err(e) => { why.push(format!("{url}: {e}")); continue } };
+        let code = r.status();
+        let Ok(text) = r.text().await else { why.push(format!("{url}: download cut off")); continue };
         let list = vpngate::parse(&text);
-        if list.is_empty() { continue; }
+        if list.is_empty() { why.push(format!("{url}: HTTP {code}, {} bytes, no usable servers", text.len())); continue; }
         let _ = write_private(&app.data_dir.join("vpngate.csv"), &text);
         vpn::log("info", format!("Auto: fetched VPN Gate's list, {} usable servers.", list.len()));
         app.auto.lock().unwrap().list = list;
         return;
     }
-    vpn::log("warn", "Auto: couldn't fetch VPN Gate's server list; using the saved one.");
+    vpn::log("warn", format!("Auto: couldn't fetch VPN Gate's server list; using the saved one. ({})", why.join("; ")));
 }
 
 /// gluetun's state: None = not answering; Some((status, public IP info)).
