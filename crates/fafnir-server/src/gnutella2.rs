@@ -29,14 +29,20 @@ impl G2 {
         let mut link = self.link.lock().await;
         if let Some(tx) = link.as_ref().filter(|tx| !tx.is_closed()) { return Ok(tx.clone()); }
         let mut hubs = vec![];
-        for c in if self.g1 { g2::G1_CACHES } else { g2::CACHES } {
-            let url = format!("{c}?get=1&net={}&client=FAFN&version={}", if self.g1 { "gnutella" } else { "gnutella2" }, env!("CARGO_PKG_VERSION"));
+        // G1's own caches have mostly died; after them, ask the G2 caches for G1 hosts, then for G2 hubs
+        // (Shareaza hubs often run Gnutella too, and answer a G1 handshake on the same port).
+        let sources: Vec<(&str, &str)> = if self.g1 {
+            g2::G1_CACHES.iter().chain(g2::CACHES).map(|c| (*c, "gnutella")).chain(g2::CACHES.iter().map(|c| (*c, "gnutella2"))).collect()
+        } else { g2::CACHES.iter().map(|c| (*c, "gnutella2")).collect() };
+        for (c, net) in sources {
+            let url = format!("{c}?get=1&net={net}&client=FAFN&version={}", env!("CARGO_PKG_VERSION"));
             if let Ok(Ok(r)) = timeout(Duration::from_secs(10), http.get(&url).send()).await {
                 hubs.extend(parse_gwc(&r.text().await.unwrap_or_default()));
             }
             if hubs.len() >= 10 { break; }
         }
         if hubs.is_empty() { return Err(format!("No {} host list could be fetched from the web caches.", self.net())); }
+        hubs.dedup();
         let tx = self.connect_any(settings, hubs).await?;
         *link = Some(tx.clone());
         Ok(tx)
