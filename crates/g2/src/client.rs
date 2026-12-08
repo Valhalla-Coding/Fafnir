@@ -103,7 +103,8 @@ pub fn base32(data: &[u8]) -> String {
 
 /// Connects as a leaf: the G2 handshake, then the packet stream. Returns bytes already read past the headers.
 /// `g2` false makes it a plain Gnutella (G1) leaf handshake.
-pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, user_agent: &str, g2: bool) -> Result<(Vec<u8>, String), String> {
+/// `tries` collects the hosts the other side suggests (X-Try-Hubs / X-Try-Ultrapeers), even when it refuses us.
+pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, user_agent: &str, g2: bool, tries: &mut Vec<String>) -> Result<(Vec<u8>, String), String> {
     let accept = if g2 { "Accept: application/x-gnutella2\r\nX-Hub: False\r\n" } else { "" };
     let hello = format!("GNUTELLA CONNECT/0.6\r\nUser-Agent: {user_agent}\r\n{accept}X-Ultrapeer: False\r\n\r\n");
     s.write_all(hello.as_bytes()).await.map_err(|e| e.to_string())?;
@@ -117,6 +118,7 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, user_agent:
         if buf.len() > 16384 { return Err("handshake too long".into()); }
     };
     let head = String::from_utf8_lossy(&buf[..end]).to_string();
+    tries.extend(try_hosts(&head));
     let first = head.lines().next().unwrap_or("");
     if !first.contains(" 200") { return Err(format!("hub refused: {first}")); }
     if head.to_lowercase().contains("application/x-gnutella2") != g2 { return Err("wrong network".into()); }
@@ -126,7 +128,13 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, user_agent:
     Ok((buf.split_off(end), agent))
 }
 
-/// Hub addresses (ip:port) from a GWebCache answer.
+/// `X-Try-Hubs: 1.2.3.4:6346 2026-...,5.6.7.8:6346 ...` and `X-Try-Ultrapeers: 1.2.3.4:6346,...` from handshake headers.
+pub fn try_hosts(head: &str) -> Vec<String> {
+    head.lines().filter_map(|l| l.split_once(':')).filter(|(k, _)| { let k = k.trim().to_lowercase(); k == "x-try-hubs" || k == "x-try-ultrapeers" || k == "x-try" })
+        .flat_map(|(_, v)| v.split(',')).filter_map(|e| e.split_whitespace().next()).filter(|a| a.parse::<std::net::SocketAddrV4>().is_ok())
+        .map(str::to_string).collect()
+}
+
 /// Hosts from a cache's answer: GWC v2 `H|ip:port|...` lines, or v1 bare `ip:port` lines.
 pub fn parse_gwc(body: &str) -> Vec<String> {
     body.lines().map(str::trim).filter_map(|l| match l.strip_prefix("h|").or_else(|| l.strip_prefix("H|")) {
@@ -192,5 +200,11 @@ mod tests {
     #[test]
     fn gwc_v1_and_v2() {
         assert_eq!(parse_gwc("H|1.2.3.4:6346|100\n5.6.7.8:6347\nU|http://x/\nERROR\n"), ["1.2.3.4:6346", "5.6.7.8:6347"]);
+    }
+
+    #[test]
+    fn try_headers() {
+        let h = "GNUTELLA/0.6 503 Full\r\nX-Try-Ultrapeers: 1.2.3.4:6346,5.6.7.8:6347\r\nX-Try-Hubs: 9.9.9.9:6346 2026-12-08T10:00Z,bad\r\n\r\n";
+        assert_eq!(try_hosts(h), ["1.2.3.4:6346", "5.6.7.8:6347", "9.9.9.9:6346"]);
     }
 }

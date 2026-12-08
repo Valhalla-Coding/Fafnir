@@ -280,7 +280,7 @@ dialog::backdrop{background:var(--scrim)}
     <h1>Network</h1>
     <div class="cards" id="ncards"></div>
     <div class="split">
-      <div class="grid" style="flex:2 1 420px;min-width:0;align-self:flex-start"><table class="tb"><thead><tr><th>Connected to</th><th>Network</th><th>Role</th></tr></thead><tbody id="hubs"></tbody></table><p class="empty" id="hempty">Not connected yet. A search connects to a hub.</p></div>
+      <div class="grid" style="flex:2 1 420px;min-width:0;align-self:flex-start"><table class="tb"><thead><tr><th>Connected to</th><th>Network</th><th>Role</th></tr></thead><tbody id="hubs"></tbody></table><p class="empty" id="hempty">Connecting. Fafnir keeps 3 hubs per network open while the connection allows it.</p></div>
       <div class="dark">
         <h2>Sharing is off</h2>
         <p>Fafnir joins every network as a leaf that shares nothing and answers no searches.</p>
@@ -496,12 +496,13 @@ async function status() {
 function drawNetwork() {
   const h = st.hubs || {};
   const card = (label, peers, note) => `<div class="ncard"><span style="font-weight:600">${label}</span><span class="big">${esc(peers)}</span><span class="muted">${esc(note)}</span></div>`;
-  $('#ncards').innerHTML = card('Gnutella2', h.g2 ? 'Connected' : 'Idle', h.g2 ? 'One hub, as a leaf' : 'Connects on the first search')
-    + card('Gnutella', h.g1 ? 'Connected' : 'Idle', h.g1 ? 'One ultrapeer, as a leaf' : 'Connects on the first search')
+  const n = k => (h[k] || []).length;
+  $('#ncards').innerHTML = card('Gnutella2', n('g2') ? `${n('g2')} hubs` : 'Connecting', n('g2') ? 'As a leaf, kept open' : 'Looking for hubs')
+    + card('Gnutella', n('g1') ? `${n('g1')} ultrapeers` : 'Connecting', n('g1') ? 'As a leaf, kept open' : 'Looking for ultrapeers')
     + card('BitTorrent', st.tunnel === 'none' ? 'Off' : 'Ready', st.tunnel === 'none' ? 'Needs the VPN tunnel' : 'Starts with a torrent, never seeds')
     + card('HTTP and FTP', 'Ready', st.tunnel === 'none' ? 'HTTP through the proxy; FTP needs the tunnel' : 'Through the tunnel');
-  const rows = [['g2', 'Gnutella2', 'Hub'], ['g1', 'Gnutella', 'Ultrapeer']].filter(([k]) => h[k]);
-  $('#hubs').innerHTML = rows.map(([k, n, r]) => `<tr><td class="mono">${esc(h[k])}</td><td>${n}</td><td class="muted">${r}</td></tr>`).join('');
+  const rows = [['g2', 'Gnutella2', 'Hub'], ['g1', 'Gnutella', 'Ultrapeer']].flatMap(([k, n, r]) => (h[k] || []).map(a => [a, n, r]));
+  $('#hubs').innerHTML = rows.map(([a, n, r]) => `<tr><td class="mono">${esc(a)}</td><td>${n}</td><td class="muted">${r}</td></tr>`).join('');
   $('#hempty').hidden = rows.length > 0;
 }
 

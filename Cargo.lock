@@ -799,6 +799,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "framefinder-core",
+ "futures",
  "g2",
  "librqbit",
  "reqwest 0.12.28",

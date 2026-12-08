@@ -63,6 +63,7 @@ async fn main() {
     });
     app.limiter.set(app.settings.lock().unwrap().download_limit_kib);
     tokio::spawn(watch_tunnel(app.clone()));
+    tokio::spawn(keep_gnutella(app.clone()));
     let router = Router::new()
         .route("/", get(|| async { axum::response::Html(include_str!("../static/index.html")) }))
         .route("/healthz", get(|| async { "ok" }))
@@ -302,7 +303,7 @@ async fn status(State(app): State<Arc<App>>) -> Json<Value> {
         "tunnel_up": ip.is_some(),
         "vpn": ip,
         "vpn_files": { "wireguard": app.vpn_dir.join("wg0.conf").exists(), "openvpn": app.vpn_dir.join("custom.ovpn").exists() },
-        "hubs": { "g2": app.g2.hub(), "g1": app.g1.hub() },
+        "hubs": { "g2": app.g2.hubs(), "g1": app.g1.hubs() },
         "download_dir": dir,
         "download_dir_writable": writable(&dir).await,
     }))
@@ -572,6 +573,18 @@ async fn remove_torrent(State(app): State<Arc<App>>, UrlPath(id): UrlPath<usize>
 
 // ---------- Gnutella (g1) and Gnutella2 (g2) ----------
 
+/// Keeps Gnutella and G2 connected from the start, like Shareaza, so a search goes out at once.
+/// Only while the connection guard allows traffic (tunnel up, or the proxy / direct the user chose).
+async fn keep_gnutella(app: Arc<App>) {
+    loop {
+        if let Ok(http) = guarded_client(&app).await {
+            let settings = app.settings.lock().unwrap().clone();
+            let _ = tokio::join!(app.g2.maintain(&settings, &http, &app.data_dir), app.g1.maintain(&settings, &http, &app.data_dir));
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+    }
+}
+
 fn gnutella<'a>(app: &'a App, net: &str) -> Result<&'a gnutella2::G2, (StatusCode, String)> {
     match net { "g1" => Ok(&app.g1), "g2" => Ok(&app.g2), _ => Err((StatusCode::NOT_FOUND, "no such network".into())) }
 }
@@ -585,8 +598,8 @@ async fn g2_search(State(app): State<Arc<App>>, UrlPath(net): UrlPath<String>, J
     if q.len() < 3 { return Err(bad("search for at least 3 characters")); }
     let http = guarded_client(&app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?; // also the VPN check
     let settings = app.settings.lock().unwrap().clone();
-    let id = g.search(&settings, &http, q).await.map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
-    Ok(Json(json!({ "id": id, "hub": g.hub() })))
+    let id = g.search(&settings, &http, &app.data_dir, q).await.map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({ "id": id, "hubs": g.hubs() })))
 }
 
 async fn g2_results(State(app): State<Arc<App>>, UrlPath((net, id)): UrlPath<(String, String)>) -> Res {

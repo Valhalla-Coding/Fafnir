@@ -7,11 +7,19 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, sync::mpsc, time::timeout};
 
+/// How many hubs (G2) or ultrapeers (G1) a leaf keeps open, as Shareaza and gtk-gnutella do.
+pub const KEEP: usize = 3;
+
+struct Link { addr: String, agent: String, tx: mpsc::Sender<Vec<u8>> }
+
 #[derive(Default)]
 pub struct G2 {
     g1: bool,
-    link: tokio::sync::Mutex<Option<mpsc::Sender<Vec<u8>>>>,
-    hub: Mutex<Option<String>>,
+    links: Mutex<Vec<Link>>,
+    /// Hosts to try, newest first: from caches, saved lists and handshake X-Try headers.
+    known: Mutex<std::collections::VecDeque<String>>,
+    /// One connecting round at a time.
+    busy: tokio::sync::Mutex<()>,
     searches: std::sync::Arc<Mutex<HashMap<[u8; 16], (String, Vec<Hit>)>>>,
 }
 
@@ -22,87 +30,126 @@ impl G2 {
 
     fn net(&self) -> &'static str { if self.g1 { "Gnutella" } else { "G2" } }
 
-    pub fn hub(&self) -> Option<String> { self.hub.lock().unwrap().clone() }
+    fn file(&self, data_dir: &std::path::Path) -> std::path::PathBuf { data_dir.join(if self.g1 { "hosts-g1.txt" } else { "hosts-g2.txt" }) }
 
-    /// Returns a sender to a live hub, connecting first if needed.
-    async fn link(&self, settings: &crate::settings::Settings, http: &reqwest::Client) -> Result<mpsc::Sender<Vec<u8>>, String> {
-        let mut link = self.link.lock().await;
-        if let Some(tx) = link.as_ref().filter(|tx| !tx.is_closed()) { return Ok(tx.clone()); }
-        let mut hubs = vec![];
+    /// Open connections, as "ip:port (agent)".
+    pub fn hubs(&self) -> Vec<String> {
+        let mut l = self.links.lock().unwrap();
+        l.retain(|k| !k.tx.is_closed());
+        l.iter().map(|k| format!("{} ({})", k.addr, k.agent)).collect()
+    }
+
+    fn learn(&self, hosts: impl IntoIterator<Item = String>) {
+        let mut k = self.known.lock().unwrap();
+        for h in hosts { if !k.contains(&h) { k.push_front(h); } }
+        k.truncate(500);
+    }
+
+    /// Tops up to KEEP connections. Called every few seconds while the connection guard allows traffic,
+    /// and before a search when nothing is open.
+    pub async fn maintain(&self, settings: &crate::settings::Settings, http: &reqwest::Client, data_dir: &std::path::Path) -> Result<(), String> {
+        let Ok(_round) = self.busy.try_lock() else { return Ok(()) };
+        if self.hubs().len() >= KEEP { return Ok(()); }
+        if self.known.lock().unwrap().is_empty() {
+            let saved = std::fs::read_to_string(self.file(data_dir)).unwrap_or_default();
+            self.learn(saved.lines().rev().map(str::to_string));
+        }
+        if self.known.lock().unwrap().is_empty() { self.learn(self.from_caches(http).await); }
+        if self.known.lock().unwrap().is_empty() { return Err(format!("No {} host list could be fetched from the web caches.", self.net())); }
+        // try a few hosts at once; each answer can teach more hosts (X-Try)
+        for _ in 0..5 {
+            let want = KEEP - self.hubs().len();
+            if want == 0 { break; }
+            let open: Vec<String> = self.links.lock().unwrap().iter().map(|k| k.addr.clone()).collect();
+            let batch: Vec<String> = { let mut k = self.known.lock().unwrap(); let mut b = vec![]; while b.len() < want * 3 { match k.pop_front() { Some(h) if !open.contains(&h) => b.push(h), Some(_) => {}, None => break } } b };
+            if batch.is_empty() { break; }
+            let tried = futures::future::join_all(batch.iter().map(|h| self.connect(settings, h.clone()))).await;
+            for (h, ok) in batch.into_iter().zip(tried) { if ok { self.known.lock().unwrap().push_back(h); } } // good hosts stay, at the back
+        }
+        let all: Vec<String> = self.links.lock().unwrap().iter().map(|k| k.addr.clone()).chain(self.known.lock().unwrap().iter().cloned()).collect();
+        let _ = std::fs::write(self.file(data_dir), all.join("\n"));
+        if self.hubs().is_empty() { self.learn(self.from_caches(http).await); return Err(format!("No {} host accepted a connection yet; still trying.", self.net())); }
+        Ok(())
+    }
+
+    async fn from_caches(&self, http: &reqwest::Client) -> Vec<String> {
         // G1's own caches have mostly died; after them, ask the G2 caches for G1 hosts, then for G2 hubs
         // (Shareaza hubs often run Gnutella too, and answer a G1 handshake on the same port).
         let sources: Vec<(&str, &str)> = if self.g1 {
             g2::G1_CACHES.iter().chain(g2::CACHES).map(|c| (*c, "gnutella")).chain(g2::CACHES.iter().map(|c| (*c, "gnutella2"))).collect()
         } else { g2::CACHES.iter().map(|c| (*c, "gnutella2")).collect() };
+        let mut hosts = vec![];
         for (c, net) in sources {
             let url = format!("{c}?get=1&net={net}&client=FAFN&version={}", env!("CARGO_PKG_VERSION"));
             if let Ok(Ok(r)) = timeout(Duration::from_secs(10), http.get(&url).send()).await {
-                hubs.extend(parse_gwc(&r.text().await.unwrap_or_default()));
+                hosts.extend(parse_gwc(&r.text().await.unwrap_or_default()));
             }
-            if hubs.len() >= 10 { break; }
+            if hosts.len() >= 20 { break; }
         }
-        if hubs.is_empty() { return Err(format!("No {} host list could be fetched from the web caches.", self.net())); }
-        hubs.dedup();
-        let tx = self.connect_any(settings, hubs).await?;
-        *link = Some(tx.clone());
-        Ok(tx)
+        hosts
     }
 
-    async fn connect_any(&self, settings: &crate::settings::Settings, hubs: Vec<String>) -> Result<mpsc::Sender<Vec<u8>>, String> {
-        for hub in hubs {
-            let Ok(Ok(mut s)) = timeout(Duration::from_secs(8), crate::net::connect(settings, &hub)).await else { continue };
-            let Ok(Ok((rest, agent))) = timeout(Duration::from_secs(10), handshake(&mut s, AGENT, !self.g1)).await else { continue };
-            *self.hub.lock().unwrap() = Some(format!("{hub} ({agent})"));
-            let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
-            let (mut rd, mut wr) = tokio::io::split(s);
-            tokio::spawn(async move { while let Some(b) = rx.recv().await { if wr.write_all(&b).await.is_err() { break; } } });
-            let (searches, pong, is_g1) = (self.searches.clone(), tx.clone(), self.g1);
-            tokio::spawn(async move {
-                let mut buf = rest;
-                let add = |guid, hits: Vec<Hit>| if let Some(s) = searches.lock().unwrap().get_mut(&guid) { s.1.extend(hits); };
-                loop {
-                    while is_g1 {
-                        match g1::Msg::decode(&buf) {
-                            Ok(Some((m, used))) => {
-                                buf.drain(..used);
-                                match m.kind {
-                                    g1::PING => { let _ = pong.send(g1::pong(&m).encode()).await; }
-                                    g1::HIT => add(m.guid, g1::parse_hits(&m)),
-                                    _ => {}
-                                }
+    /// One connection attempt; on success the link is kept and read in the background.
+    async fn connect(&self, settings: &crate::settings::Settings, hub: String) -> bool {
+        let Ok(Ok(mut s)) = timeout(Duration::from_secs(8), crate::net::connect(settings, &hub)).await else { return false };
+        let mut tries = vec![];
+        let shaken = timeout(Duration::from_secs(10), handshake(&mut s, AGENT, !self.g1, &mut tries)).await;
+        self.learn(tries);
+        let Ok(Ok((rest, agent))) = shaken else { return false };
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
+        let (mut rd, mut wr) = tokio::io::split(s);
+        tokio::spawn(async move { while let Some(b) = rx.recv().await { if wr.write_all(&b).await.is_err() { break; } } });
+        let (searches, pong, is_g1) = (self.searches.clone(), tx.clone(), self.g1);
+        tokio::spawn(async move {
+            let mut buf = rest;
+            let add = |guid, hits: Vec<Hit>| if let Some(s) = searches.lock().unwrap().get_mut(&guid) { s.1.extend(hits); };
+            loop {
+                while is_g1 {
+                    match g1::Msg::decode(&buf) {
+                        Ok(Some((m, used))) => {
+                            buf.drain(..used);
+                            match m.kind {
+                                g1::PING => { let _ = pong.send(g1::pong(&m).encode()).await; }
+                                g1::HIT => add(m.guid, g1::parse_hits(&m)),
+                                _ => {}
                             }
-                            Ok(None) => break,
-                            Err(_) => return,
                         }
+                        Ok(None) => break,
+                        Err(_) => return,
                     }
-                    while !is_g1 {
-                        match Packet::decode(&buf) {
-                            Ok(Some((p, used))) => {
-                                buf.drain(..used);
-                                match p.name.as_slice() {
-                                    b"PI" => { let _ = pong.send(Packet::new("PO").encode()).await; }
-                                    b"QH2" => if let Some((guid, hits)) = parse_qh2(&p) { add(guid, hits) },
-                                    _ => {}
-                                }
-                            }
-                            Ok(None) => break,
-                            Err(_) => return, // garbage: drop the hub, the next search reconnects
-                        }
-                    }
-                    let mut b = [0u8; 16384];
-                    match rd.read(&mut b).await { Ok(0) | Err(_) => return, Ok(n) => buf.extend(&b[..n]) }
                 }
-            });
-            return Ok(tx);
-        }
-        Err(format!("No {} host accepted a connection.", self.net()))
+                while !is_g1 {
+                    match Packet::decode(&buf) {
+                        Ok(Some((p, used))) => {
+                            buf.drain(..used);
+                            match p.name.as_slice() {
+                                b"PI" => { let _ = pong.send(Packet::new("PO").encode()).await; }
+                                b"QH2" => if let Some((guid, hits)) = parse_qh2(&p) { add(guid, hits) },
+                                _ => {}
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(_) => return, // garbage: drop the hub, the keeper connects another
+                    }
+                }
+                let mut b = [0u8; 16384];
+                match rd.read(&mut b).await { Ok(0) | Err(_) => return, Ok(n) => buf.extend(&b[..n]) }
+            }
+        });
+        self.links.lock().unwrap().push(Link { addr: hub, agent, tx });
+        true
     }
 
-    pub async fn search(&self, settings: &crate::settings::Settings, http: &reqwest::Client, text: &str) -> Result<String, String> {
-        let tx = self.link(settings, http).await?;
+    /// Sends the query to every open connection; connects first if none is open.
+    pub async fn search(&self, settings: &crate::settings::Settings, http: &reqwest::Client, data_dir: &std::path::Path, text: &str) -> Result<String, String> {
+        if self.hubs().is_empty() { self.maintain(settings, http, data_dir).await?; }
         let guid = random_guid();
         self.searches.lock().unwrap().insert(guid, (text.to_string(), vec![]));
-        tx.send(if self.g1 { g1::query(text, guid).encode() } else { g2::query(text, guid).encode() }).await.map_err(|_| "the hub connection closed".to_string())?;
+        let msg = if self.g1 { g1::query(text, guid).encode() } else { g2::query(text, guid).encode() };
+        let txs: Vec<_> = self.links.lock().unwrap().iter().map(|k| k.tx.clone()).collect();
+        let mut sent = 0;
+        for tx in txs { if tx.send(msg.clone()).await.is_ok() { sent += 1; } }
+        if sent == 0 { return Err(format!("Every {} connection closed; reconnecting, try again shortly.", self.net())); }
         Ok(hex(&guid))
     }
 
@@ -112,7 +159,7 @@ impl G2 {
         let (q, hits) = s.get(&guid)?;
         Some(json!({
             "query": q,
-            "hub": self.hub(),
+            "hubs": self.hubs(),
             "hits": hits.iter().enumerate().map(|(i, h)| json!({
                 "i": i, "name": h.name, "size": h.size, "from": h.addr.to_string(), "downloadable": h.download_url().is_some(),
             })).collect::<Vec<_>>(),
@@ -174,7 +221,8 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(2)).await;
         });
         let g = G2::default();
-        let tx = g.connect_any(&Default::default(), vec![addr]).await.unwrap();
+        assert!(g.connect(&Default::default(), addr).await);
+        let tx = g.links.lock().unwrap()[0].tx.clone();
         let guid = random_guid();
         g.searches.lock().unwrap().insert(guid, ("hit".into(), vec![]));
         tx.send(g2::query("hit", guid).encode()).await.unwrap();
@@ -182,7 +230,7 @@ mod tests {
             if let Some(r) = g.results(&hex(&guid)) { if r["hits"].as_array().unwrap().len() == 1 {
                 assert_eq!(r["hits"][0]["name"], "hit.mkv");
                 assert_eq!(r["hits"][0]["downloadable"], true);
-                assert!(g.hub().unwrap().contains("FakeHub"));
+                assert!(g.hubs()[0].contains("FakeHub"));
                 return;
             } }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -225,7 +273,8 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(2)).await;
         });
         let g = G2::g1();
-        let tx = g.connect_any(&Default::default(), vec![addr]).await.unwrap();
+        assert!(g.connect(&Default::default(), addr).await);
+        let tx = g.links.lock().unwrap()[0].tx.clone();
         let guid = random_guid();
         g.searches.lock().unwrap().insert(guid, ("hit".into(), vec![]));
         tx.send(g1::query("hit", guid).encode()).await.unwrap();
@@ -239,6 +288,35 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("no hit arrived");
+    }
+
+    // A refusing hub that points elsewhere (X-Try-Hubs) still leads the keeper to a working one, and both are saved.
+    #[tokio::test]
+    async fn maintain_follows_x_try() {
+        let good = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let good_addr = good.local_addr().unwrap().to_string();
+        tokio::spawn(async move { loop {
+            let (mut s, _) = good.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 4096]).await;
+            let _ = s.write_all(b"GNUTELLA/0.6 200 OK\r\nContent-Type: application/x-gnutella2\r\nUser-Agent: Good\r\n\r\n").await;
+            tokio::spawn(async move { let _ = s.read(&mut [0u8; 4096]).await; tokio::time::sleep(Duration::from_secs(5)).await; });
+        } });
+        let full = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let full_addr = full.local_addr().unwrap().to_string();
+        let hint = good_addr.clone();
+        tokio::spawn(async move { loop {
+            let (mut s, _) = full.accept().await.unwrap();
+            let _ = s.read(&mut [0u8; 4096]).await;
+            let _ = s.write_all(format!("GNUTELLA/0.6 503 Full\r\nX-Try-Hubs: {hint} 2026-12-08T10:00Z\r\n\r\n").as_bytes()).await;
+        } });
+        let dir = std::env::temp_dir().join(format!("fafnir_keep_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = G2::default();
+        g.learn([full_addr]);
+        let _ = g.maintain(&Default::default(), &reqwest::Client::new(), &dir).await;
+        assert_eq!(g.hubs(), [format!("{good_addr} (Good)")]);
+        assert!(std::fs::read_to_string(dir.join("hosts-g2.txt")).unwrap().contains(&good_addr));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
