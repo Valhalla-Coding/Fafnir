@@ -344,6 +344,7 @@ dialog::backdrop{background:var(--scrim)}
 
     <form class="card" data-pane="general/display" id="dispform">
       <label class="check"><input type="checkbox" id="showadd">Show the link and .torrent bar on Downloads</label>
+      <div class="row"><label for="timefmt" style="font-weight:600">Dates and times</label><select id="timefmt" class="f"><option value="24h">24-hour, 26-12-08 14:05</option><option value="region">Browser's region</option></select></div>
       <div style="font-weight:600">Columns</div>
       <div class="muted">Name is always shown. Untick a column to hide it.</div>
       <div class="colgrid" id="colpick"></div>
@@ -357,6 +358,7 @@ dialog::backdrop{background:var(--scrim)}
           <button type="button" class="pill" data-tunnel="none">None</button>
           <button type="button" class="pill" data-tunnel="wireguard">WireGuard</button>
           <button type="button" class="pill" data-tunnel="openvpn">OpenVPN</button>
+          <button type="button" class="pill" data-tunnel="auto">Auto (VPN Gate)</button>
         </div>
         <div id="vpnfile">
           <div class="drop" id="drop">
@@ -370,6 +372,12 @@ dialog::backdrop{background:var(--scrim)}
             <input id="ouser" class="f" autocomplete="off"><input id="opass" class="f" type="password" autocomplete="new-password"></div>
           <button class="btn" style="align-self:flex-start">Save login and reconnect</button>
         </form>
+        <div id="autobox" style="display:flex;flex-direction:column;gap:10px" hidden>
+          <p class="muted" style="margin:0">Fafnir picks the best of <a href="https://www.vpngate.net/" target="_blank" rel="noopener">VPN Gate</a>'s free volunteer servers, and moves to the next one when a server doesn't connect within 45 seconds or drops. The list refreshes through the tunnel every few hours. Volunteer servers are free but slow and may log traffic.</p>
+          <div class="row"><label for="acountry">Country</label><select id="acountry" class="f"></select><span class="grow"></span><button type="button" class="btn" data-act="autonext">Next server</button></div>
+          <div class="grid" style="max-height:280px"><table class="tb"><thead><tr><th>Server</th><th>Country</th><th class="r">Score</th><th class="r">Ping</th><th class="r">Speed</th><th></th></tr></thead><tbody id="arows2"></tbody></table><p class="empty" id="aempty2">No servers known yet.</p></div>
+          <p class="muted" style="margin:0" id="anote"></p>
+        </div>
         <p class="muted" id="notunnel" hidden>Without a tunnel, Fafnir connects through the proxy below, or straight out if the proxy is None too. BitTorrent and FTP can't use a proxy, so they only run with a tunnel or with both set to None.</p>
       </div>
       <div class="card" id="logcard">
@@ -433,6 +441,9 @@ const LISTS = {
   library: ['Library', [['type', 'Type'], ['size', 'Size', 'r'], ['added', 'Added'], ['folder', 'Folder']]],
 };
 const ui = () => settings?.ui || {};
+const pad = n => String(n).padStart(2, '0');
+// 24-hour YY-MM-DD HH:MM by default; "region" uses the browser's language setting, which may differ from Windows' region
+const fmtTime = secs => { const d = new Date(secs * 1000); return ui().time === 'region' ? d.toLocaleString(navigator.languages?.[0], { dateStyle: 'short', timeStyle: 'medium' }) : `${pad(d.getFullYear() % 100)}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const shown = list => LISTS[list][1].filter(([k]) => !(ui().hidden?.[list] || []).includes(k));
 const head = (list, extra = '') => `<th>Name</th>` + shown(list).map(([, l, c]) => `<th class="${c || ''}">${l}</th>`).join('') + extra;
 const cells = (list, row) => shown(list).map(([k, , c]) => `<td class="${c || ''}">${row[k] ?? ''}</td>`).join('');
@@ -460,7 +471,7 @@ async function status() {
   try { st = await api('/api/status'); } catch { return; }
   const tun = st.tunnel !== 'none', proxy = st.mode !== 'none';
   const held = tun && !st.tunnel_up;
-  const name = { wireguard: 'WireGuard', openvpn: 'OpenVPN', none: 'none' }[st.tunnel];
+  const name = { wireguard: 'WireGuard', openvpn: 'OpenVPN', auto: 'Auto (VPN Gate)', none: 'none' }[st.tunnel];
   const direct = !tun && !proxy, nogl = tun && !st.gluetun_ok;
   $('#banner').hidden = !(held || direct);
   $('#bantext').textContent = direct ? 'No VPN and no proxy: sites and peers see your real IP address.'
@@ -480,7 +491,7 @@ async function status() {
   $('#vloc').textContent = [st.vpn?.city, st.vpn?.country].filter(Boolean).join(', ') || '-';
   $('#vproxy').textContent = proxy ? st.mode.toUpperCase() : 'none';
   $('#vconn').textContent = (tun ? name + ' tunnel' : 'No tunnel') + (proxy ? ', with a ' + st.mode.toUpperCase() + ' proxy' : '') + '. Download folder ' + st.download_dir + (st.download_dir_writable ? '' : ' (not writable)') + '.';
-  drawNetwork(); drawVpnFile();
+  drawNetwork(); drawVpnFile(); if (view === 'settings') drawAuto();
 }
 function drawNetwork() {
   const h = st.hubs || {};
@@ -501,7 +512,7 @@ async function loadSettings() {
   settings = r.settings; cats = r.categories; hasPassword = r.has_password;
   $('#dldir').value = settings.download_dir; $('#incdir').value = settings.incomplete_dir;
   $('#limit').value = settings.download_limit_kib; $('#retries').value = settings.retries; $('#forget').value = settings.forget_failed_hours;
-  $('#addform').hidden = ui().hide_add; $('#showadd').checked = !ui().hide_add;
+  $('#addform').hidden = ui().hide_add; $('#timefmt').value = ui().time || '24h'; $('#showadd').checked = !ui().hide_add;
   $('#colpick').innerHTML = Object.entries(LISTS).map(([list, [title, cols]]) => `<fieldset><legend>${title}</legend>` + cols.map(([k, l]) => `<label class="check"><input type="checkbox" data-col="${list}:${k}" ${(ui().hidden?.[list] || []).includes(k) ? '' : 'checked'}>${l}</label>`).join('') + '</fieldset>').join('');
   const anyCat = Object.values(settings.category_dirs).some(v => v);
   $('#caton').checked = anyCat; $('#cats').hidden = !anyCat;
@@ -527,7 +538,8 @@ function drawProxy() {
 function drawTunnel() {
   const t = settings.vpn;
   $$('[data-tunnel]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tunnel === t));
-  $('#vpnfile').hidden = t === 'none'; $('#notunnel').hidden = t !== 'none'; $('#ovpnlogin').hidden = t !== 'openvpn';
+  $('#vpnfile').hidden = t === 'none' || t === 'auto'; $('#notunnel').hidden = t !== 'none'; $('#ovpnlogin').hidden = t !== 'openvpn'; $('#autobox').hidden = t !== 'auto';
+  if (t === 'auto') drawAuto();
   drawVpnFile();
 }
 function drawVpnFile() {
@@ -552,11 +564,23 @@ async function uploadVpn(file) {
   status();
 }
 
+// auto (VPN Gate)
+async function drawAuto() {
+  if (settings?.vpn !== 'auto') return;
+  const a = await api('/api/vpngate').catch(() => null); if (!a) return;
+  const sel = $('#acountry');
+  if (document.activeElement !== sel) sel.innerHTML = `<option value="">Any country (${a.count} servers)</option>` + a.countries.map(([cc, n]) => `<option value="${esc(cc)}" ${cc === settings.auto_country ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  $('#arows2').innerHTML = a.servers.map(v => `<tr><td class="mono">${esc(v.ip)}</td><td>${esc(v.country)}</td><td class="r mono">${v.score.toLocaleString()}</td><td class="r mono">${v.ping} ms</td><td class="r mono">${(v.speed / 1e6).toFixed(0)} Mbit/s</td><td>${v.ip === a.current ? (st.tunnel_up ? '<span class="ok">In use</span>' : 'Connecting') : v.failed ? '<span class="muted">Failed, skipped</span>' : ''}</td></tr>`).join('');
+  $('#aempty2').hidden = a.servers.length > 0;
+  $('#anote').textContent = a.count ? '' : 'No list yet. Pick OpenVPN with any working .ovpn once; Auto fetches the list while that tunnel is up.';
+}
+$('#acountry').onchange = e => save({ auto_country: e.target.value }, 'Country saved. Switching servers.').then(drawLog);
+
 // connection log
 let logText = '';
 async function drawLog() {
   const l = await api('/api/log').catch(() => null); if (!l) return;
-  const time = t => new Date(t * 1000).toLocaleTimeString();
+  const time = fmtTime;
   const text = l.map(e => `${time(e.t)} ${e.level.toUpperCase()} ${e.msg}`).join('\n');
   if (text === logText) return;
   const first = !logText; logText = text;
@@ -719,7 +743,7 @@ function drawLibrary() {
   const q = $('#libq').value.trim().toLowerCase();
   const rows = lib.filter(f => (libCat === 'all' || f.category === libCat) && (!q || f.name.toLowerCase().includes(q)));
   $('#lhead').innerHTML = head('library');
-  $('#lrows').innerHTML = rows.map(f => `<tr><td class="nm" title="${esc(f.path)}">${fileLink(f)}</td>${cells('library', { type: f.category, size: `<span class="mono">${size(f.size)}</span>`, added: f.modified ? new Date(f.modified * 1000).toLocaleString() : '', folder: `<span class="mono">${esc(f.path.split('/').slice(0, -1).join('/') || '/')}</span>` })}</tr>`).join('');
+  $('#lrows').innerHTML = rows.map(f => `<tr><td class="nm" title="${esc(f.path)}">${fileLink(f)}</td>${cells('library', { type: f.category, size: `<span class="mono">${size(f.size)}</span>`, added: f.modified ? fmtTime(f.modified) : '', folder: `<span class="mono">${esc(f.path.split('/').slice(0, -1).join('/') || '/')}</span>` })}</tr>`).join('');
   $('#lempty').hidden = rows.length > 0;
   $('#lempty').textContent = lib.length ? 'Nothing matches.' : 'No finished files yet.';
   $('#libnote').textContent = 'Files in your download folder and category folders, newest first.';
@@ -750,6 +774,7 @@ document.addEventListener('click', e => {
   if (d.dir !== undefined) browse(d.dir);
   switch (d.act) {
     case 'newtab': newTab(); break;
+    case 'autonext': run(api('/api/vpngate/next', { method: 'POST' }), 'Moving to the next server.').then(() => { drawLog(); drawAuto(); }); break;
     case 'retryall': Promise.all(failedIds.map(id => api(`/api/downloads/${id}/retry`, { method: 'POST' }).catch(() => null))).then(() => { say('Trying the failed downloads again.'); lists(); }); break;
     case 'clearfailed': Promise.all(failedIds.map(id => api(`/api/downloads/${id}`, { method: 'DELETE' }).catch(() => null))).then(lists); break;
     case 'reconnect': run(api('/api/vpn/reconnect', { method: 'POST' }), 'Reconnecting. The log in Settings › Connection shows how it goes.').then(() => { drawLog(); setTimeout(status, 3000); }); break;
@@ -805,7 +830,7 @@ $('#xferform').onsubmit = e => { e.preventDefault(); save({ download_limit_kib: 
 $('#dispform').onsubmit = e => {
   e.preventDefault(); const hidden = {};
   $$('[data-col]').forEach(c => { if (!c.checked) { const [l, k] = c.dataset.col.split(':'); (hidden[l] ||= []).push(k); } });
-  save({ ui: { ...ui(), hide_add: !$('#showadd').checked, hidden } }, 'Display saved.').then(() => { drawResults(); lists(); if (lib.length) drawLibrary(); });
+  save({ ui: { ...ui(), hide_add: !$('#showadd').checked, time: $('#timefmt').value, hidden } }, 'Display saved.').then(() => { drawResults(); lists(); if (lib.length) drawLibrary(); });
 };
 $('#ptype').onchange = drawProxy; $('#pauth').onchange = drawProxy;
 $('#proxyform').onsubmit = e => {

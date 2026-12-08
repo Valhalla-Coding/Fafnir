@@ -24,6 +24,8 @@ pub enum Tunnel {
     #[default]
     Wireguard,
     Openvpn,
+    /// OpenVPN to VPN Gate's public servers, picked and switched by Fafnir.
+    Auto,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -50,6 +52,8 @@ pub struct Settings {
     /// OpenVPN login, if the provider's .ovpn asks for one (auth-user-pass).
     pub openvpn_user: String,
     pub openvpn_password: String,
+    /// Auto tunnel: two-letter country code to stay in; empty = any.
+    pub auto_country: String,
     /// The proxy, which also runs inside the tunnel when both are set.
     pub mode: Mode,
     pub proxy: Proxy,
@@ -77,7 +81,7 @@ pub fn category(file_name: &str) -> Option<&'static str> {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, openvpn_user: String::new(), openvpn_password: String::new(), mode: Mode::None, proxy: Proxy::default(), retries: 3, forget_failed_hours: 0, ui: serde_json::Value::Null }
+        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, openvpn_user: String::new(), openvpn_password: String::new(), auto_country: String::new(), mode: Mode::None, proxy: Proxy::default(), retries: 3, forget_failed_hours: 0, ui: serde_json::Value::Null }
     }
 }
 
@@ -107,6 +111,7 @@ impl Settings {
             if !CATEGORIES.iter().any(|(c, _)| c == cat) { return Err(format!("Unknown category {cat}")); }
             safe_subdir(dir).ok_or_else(|| format!("The {cat} folder must be a folder inside the download root"))?;
         }
+        if !(self.auto_country.is_empty() || self.auto_country.len() == 2 && self.auto_country.chars().all(|c| c.is_ascii_alphabetic())) { return Err("Country must be a two-letter code".into()); }
         if self.ui.to_string().len() > 16_384 { return Err("Page preferences are too big".into()); }
         if self.mode != Mode::None {
             if self.proxy.host.trim().is_empty() || self.proxy.host.contains(['/', ' ', '@']) {

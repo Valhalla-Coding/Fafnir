@@ -6,6 +6,7 @@ mod net;
 mod settings;
 mod torrents;
 mod vpn;
+mod vpngate;
 
 use axum::{
     Json, Router,
@@ -31,6 +32,7 @@ struct App {
     torrents: torrents::Torrents,
     g2: gnutella2::G2,
     g1: gnutella2::G2,
+    auto: Mutex<vpngate::Auto>,
 }
 
 type Res = Result<Json<Value>, (StatusCode, String)>;
@@ -47,7 +49,7 @@ async fn main() {
     std::fs::create_dir_all(&data_dir).expect("DATA_DIR must be writable");
     let app = Arc::new(App {
         settings: Mutex::new(Settings::load(&data_dir)),
-        data_dir,
+        data_dir: data_dir.clone(),
         download_root: var("DOWNLOAD_ROOT", "./downloads").into(),
         vpn_dir: var("VPN_DIR", "./data/vpn").into(),
         gluetun_url: var("GLUETUN_URL", "http://127.0.0.1:8000"),
@@ -57,6 +59,7 @@ async fn main() {
         torrents: Default::default(),
         g2: Default::default(),
         g1: gnutella2::G2::g1(),
+        auto: Mutex::new(vpngate::Auto::load(&data_dir)),
     });
     app.limiter.set(app.settings.lock().unwrap().download_limit_kib);
     tokio::spawn(watch_tunnel(app.clone()));
@@ -68,6 +71,8 @@ async fn main() {
         .route("/api/folders", get(folders))
         .route("/api/vpn/{kind}", put(put_vpn_file))
         .route("/api/vpn/reconnect", post(reconnect))
+        .route("/api/vpngate", get(vpngate_list))
+        .route("/api/vpngate/next", post(vpngate_next))
         .route("/api/log", get(|| async { Json(json!(vpn::entries())) }))
         .route("/api/downloads", get(list_downloads).post(add_download))
         .route("/api/downloads/{id}/cancel", post(cancel_download))
@@ -117,6 +122,15 @@ fn no_gluetun(app: &App) -> String {
 
 /// Path of the .ovpn inside the gluetun container (compose mounts VPN_DIR at /gluetun/wireguard).
 const GLUETUN_OVPN: &str = "/gluetun/wireguard/custom.ovpn";
+const GLUETUN_AUTO_OVPN: &str = "/gluetun/wireguard/auto.ovpn";
+
+fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap_or(path))?;
+    std::fs::write(path, text)?;
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?; }
+    Ok(())
+}
 
 /// Sends the chosen tunnel and its file to gluetun and restarts the tunnel: no restart of anything else.
 async fn apply_tunnel(app: &App) {
@@ -133,12 +147,19 @@ async fn apply_tunnel(app: &App) {
                 Err(e) => return vpn::log("error", format!("The WireGuard file can't be used: {e}.")),
             },
         },
+        Tunnel::Auto => {
+            let next = app.auto.lock().unwrap().next(&s.auto_country);
+            let Some(srv) = next else { return vpn::log("warn", "Auto: no VPN Gate servers are known yet. Pick OpenVPN with one .ovpn file once; while that tunnel is up Fafnir fetches the list."); };
+            if let Err(e) = write_private(&app.vpn_dir.join("auto.ovpn"), &srv.ovpn) { return vpn::log("error", format!("Auto: can't save the server's file: {e}")); }
+            vpn::log("info", format!("Auto: trying {} {} (score {}, ping {} ms, {:.0} Mbit/s).", srv.country, srv.ip, srv.score, srv.ping, srv.speed as f64 / 1e6));
+            json!({ "type": "openvpn", "openvpn": { "config_file_path": GLUETUN_AUTO_OVPN, "user": "vpn", "password": "vpn" } })
+        }
         Tunnel::Openvpn => {
             if !app.vpn_dir.join("custom.ovpn").exists() { return vpn::log("warn", "OpenVPN is picked but no .ovpn file is saved yet. Choose one above."); }
             json!({ "type": "openvpn", "openvpn": { "config_file_path": GLUETUN_OVPN, "user": s.openvpn_user, "password": s.openvpn_password } })
         }
     };
-    let name = if s.vpn == Tunnel::Wireguard { "WireGuard" } else { "OpenVPN" };
+    let name = match s.vpn { Tunnel::Wireguard => "WireGuard", Tunnel::Auto => "Auto (VPN Gate)", _ => "OpenVPN" };
     match gluetun_put(app, "/v1/vpn/settings", body).await {
         Err(e) => return vpn::log("error", e),
         Ok(out) => vpn::log("info", format!("Sent the {name} settings to gluetun{}.", if out.is_empty() { String::new() } else { format!(" ({out})") })),
@@ -183,10 +204,46 @@ async fn watch_tunnel(app: Arc<App>) {
                 st => vpn::log("warn", format!("Tunnel is {st}. The kill switch holds all traffic until it is up.")),
             }
             if last == "unreachable" || last == "start" { if now != "unreachable" && now != "off" { apply_tunnel(&app).await; } }
-            last = now;
+            last = now.clone();
         }
+        if tunnel == Tunnel::Auto && now != "unreachable" { auto_tick(&app, now == "up").await; }
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
+}
+
+/// Auto tunnel: skip a server that doesn't come up (or drops) within the timeout; refresh the list while up.
+async fn auto_tick(app: &Arc<App>, up: bool) {
+    let (stuck, stale) = {
+        let mut a = app.auto.lock().unwrap();
+        if up { if let Some((_, t)) = &mut a.current { *t = std::time::Instant::now(); } } // the timeout counts from the last moment it was up
+        let stuck = !up && a.current.as_ref().is_some_and(|(_, t)| t.elapsed() > vpngate::CONNECT_TIMEOUT);
+        if stuck { if let Some((ip, _)) = a.current.clone() { a.bad.insert(ip); } }
+        (stuck, up && a.fetched.is_none_or(|t| t.elapsed() > vpngate::REFRESH))
+    };
+    if stuck {
+        vpn::log("warn", format!("Auto: that server didn't give a working tunnel within {} s. Trying the next one.", vpngate::CONNECT_TIMEOUT.as_secs()));
+        apply_tunnel(app).await;
+    }
+    if stale {
+        app.auto.lock().unwrap().fetched = Some(std::time::Instant::now()); // one try per period, even if it fails
+        let app = app.clone();
+        tokio::spawn(async move { refresh_vpngate(&app).await });
+    }
+}
+
+async fn refresh_vpngate(app: &App) {
+    let Ok(client) = guarded_client(app).await else { return };
+    for url in vpngate::LIST_URLS {
+        let Ok(r) = client.get(*url).timeout(std::time::Duration::from_secs(60)).send().await else { continue };
+        let Ok(text) = r.text().await else { continue };
+        let list = vpngate::parse(&text);
+        if list.is_empty() { continue; }
+        let _ = write_private(&app.data_dir.join("vpngate.csv"), &text);
+        vpn::log("info", format!("Auto: fetched VPN Gate's list, {} usable servers.", list.len()));
+        app.auto.lock().unwrap().list = list;
+        return;
+    }
+    vpn::log("warn", "Auto: couldn't fetch VPN Gate's server list; using the saved one.");
 }
 
 /// gluetun's state: None = not answering; Some((status, public IP info)).
@@ -265,7 +322,7 @@ async fn put_settings(State(app): State<Arc<App>>, Json(mut new): Json<Settings>
     new.save(&app.data_dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("can't save settings: {e}")))?;
     app.limiter.set(new.download_limit_kib);
     app.torrents.set_limit(new.download_limit_kib);
-    let tunnel_changed = (&new.vpn, &new.openvpn_user, &new.openvpn_password) != (&cur.vpn, &cur.openvpn_user, &cur.openvpn_password);
+    let tunnel_changed = (&new.vpn, &new.openvpn_user, &new.openvpn_password, &new.auto_country) != (&cur.vpn, &cur.openvpn_user, &cur.openvpn_password, &cur.auto_country);
     let proxy_changed = (&new.mode, &new.proxy) != (&cur.mode, &cur.proxy);
     if proxy_changed {
         vpn::log("info", match new.proxy_url() { None => "Proxy off.".to_string(), Some(_) => format!("Proxy set: {:?} {}:{}.", new.mode, new.proxy.host.trim(), new.proxy.port) });
@@ -322,6 +379,23 @@ async fn put_vpn_file(State(app): State<Arc<App>>, UrlPath(kind): UrlPath<String
         vpn::log("warn", format!("The tunnel isn't set to {kind}, so the file is kept for later."));
     } else { apply_tunnel(&app).await; }
     Ok(Json(json!({ "saved": true })))
+}
+
+async fn vpngate_list(State(app): State<Arc<App>>) -> Json<Value> {
+    let cc = app.settings.lock().unwrap().auto_country.clone();
+    let a = app.auto.lock().unwrap();
+    let mut countries: Vec<(&str, &str)> = a.list.iter().map(|s| (s.cc.as_str(), s.country.as_str())).collect();
+    countries.sort(); countries.dedup();
+    let top: Vec<Value> = a.list.iter().filter(|s| cc.is_empty() || s.cc.eq_ignore_ascii_case(&cc)).take(30)
+        .map(|s| { let mut v = json!(s); v["failed"] = json!(a.bad.contains(&s.ip)); v }).collect();
+    Json(json!({ "count": a.list.len(), "countries": countries, "servers": top, "current": a.current.as_ref().map(|(ip, _)| ip) }))
+}
+
+async fn vpngate_next(State(app): State<Arc<App>>) -> Json<Value> {
+    { let mut a = app.auto.lock().unwrap(); if let Some((ip, _)) = a.current.clone() { a.bad.insert(ip); } }
+    vpn::log("info", "Auto: skipping to the next server, as asked.");
+    apply_tunnel(&app).await;
+    Json(json!({ "ok": true }))
 }
 
 async fn reconnect(State(app): State<Arc<App>>) -> Json<Value> {
