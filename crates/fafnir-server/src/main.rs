@@ -128,7 +128,7 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap_or(path))?;
     std::fs::write(path, text)?;
     #[cfg(unix)]
-    { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?; }
+    { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)); } // best effort: Docker Desktop's Windows mounts refuse chmod
     Ok(())
 }
 
@@ -160,7 +160,12 @@ async fn apply_tunnel(app: &App) {
             json!({ "type": "openvpn", "openvpn": { "config_file_path": format!("{GLUETUN_DIR}/{file}"), "user": "vpn", "password": "vpn" } })
         }
         Tunnel::Openvpn => {
-            let Ok(conf) = std::fs::read_to_string(app.vpn_dir.join("custom.ovpn")) else { return vpn::log("warn", "OpenVPN is picked but no .ovpn file is saved yet. Choose one above."); };
+            let Ok(mut conf) = std::fs::read_to_string(app.vpn_dir.join("custom.ovpn")) else { return vpn::log("warn", "OpenVPN is picked but no .ovpn file is saved yet. Choose one above."); };
+            match remote_ips(&conf).await { // files saved before host names were converted at upload
+                Ok(c) if c != conf => { let _ = write_private(&app.vpn_dir.join("custom.ovpn"), &c); conf = c; }
+                Ok(_) => {}
+                Err(e) => return vpn::log("error", e),
+            }
             let _ = write_private(&app.vpn_dir.join("boot.ovpn"), &conf);
             json!({ "type": "openvpn", "openvpn": { "config_file_path": format!("{GLUETUN_DIR}/custom.ovpn"), "user": s.openvpn_user, "password": s.openvpn_password } })
         }
