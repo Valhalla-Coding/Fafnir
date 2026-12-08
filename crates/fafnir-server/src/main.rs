@@ -171,10 +171,13 @@ async fn apply_tunnel(app: &App) {
         }
     };
     let name = match s.vpn { Tunnel::Wireguard => "WireGuard", Tunnel::Auto => "Auto (VPN Gate)", _ => "OpenVPN" };
-    match gluetun_put(app, "/v1/vpn/settings", body).await {
+    let out = match gluetun_put(app, "/v1/vpn/settings", body).await {
         Err(e) => return vpn::log("error", e),
-        Ok(out) => vpn::log("info", format!("Sent the {name} settings to gluetun{}.", if out.is_empty() { String::new() } else { format!(" ({out})") })),
-    }
+        Ok(out) => { vpn::log("info", format!("Sent the {name} settings to gluetun{}.", if out.is_empty() { String::new() } else { format!(" ({out})") })); out }
+    };
+    // gluetun restarts a running tunnel itself when the settings changed (it answers "running"); a second restart
+    // right after can leave OpenVPN's old routes behind ("route already exists").
+    if out.contains("running") { return vpn::log("info", format!("Reconnecting the {name} tunnel.")); }
     let restart = async {
         gluetun_put(app, "/v1/vpn/status", json!({ "status": "stopped" })).await?;
         gluetun_put(app, "/v1/vpn/status", json!({ "status": "running" })).await
@@ -214,7 +217,13 @@ async fn watch_tunnel(app: Arc<App>) {
                 "connecting" => vpn::log("warn", "gluetun is trying to connect, but the tunnel isn't up yet. If this lasts, the VPN server may be offline or refusing the login; gluetun's own log (docker compose logs gluetun) says why. The kill switch holds all traffic meanwhile."),
                 st => vpn::log("warn", format!("Tunnel is {st}. The kill switch holds all traffic until it is up.")),
             }
-            if last == "unreachable" || last == "start" { if now != "unreachable" && now != "off" { apply_tunnel(&app).await; } }
+            if now == "up" && last == "start" {
+                // Fafnir restarted while gluetun kept a working tunnel: keep it. Auto remembers which server it is.
+                if tunnel == Tunnel::Auto {
+                    let ip = std::fs::read_to_string(app.vpn_dir.join("boot.ovpn")).ok().and_then(|c| c.lines().find_map(|l| l.strip_prefix("remote ")?.split_whitespace().next().map(String::from)));
+                    if let Some(ip) = ip { app.auto.lock().unwrap().current = Some((ip, std::time::Instant::now())); }
+                }
+            } else if last == "unreachable" || last == "start" { if now != "unreachable" && now != "off" { apply_tunnel(&app).await; } }
             last = now.clone();
         }
         if tunnel == Tunnel::Auto && now != "unreachable" { auto_tick(&app, now == "up").await; }
@@ -284,7 +293,14 @@ async fn tunnel_state(app: &App) -> Option<(String, Option<Value>)> {
     let st = gluetun(app, reqwest::Method::GET, "/v1/vpn/status", None).await?;
     let st = st["status"].as_str().unwrap_or("unknown").to_string();
     let ip = if st == "running" { gluetun(app, reqwest::Method::GET, "/v1/publicip/ip", None).await } else { None };
-    Some((st, ip.filter(|v| v["public_ip"].as_str().is_some_and(|p| !p.is_empty()))))
+    let ip = ip.filter(|v| v["public_ip"].as_str().is_some_and(|p| !p.is_empty()));
+    // gluetun's public-IP lookup fails at times (its lookup services rate-limit) while the tunnel works:
+    // then a connection out through the tunnel decides. shortcut: one TCP connect per check, cache it if checks get frequent.
+    if st == "running" && ip.is_none() {
+        let out = tokio::time::timeout(std::time::Duration::from_secs(3), tokio::net::TcpStream::connect("1.1.1.1:443")).await;
+        if matches!(out, Ok(Ok(_))) { return Some((st, Some(json!({ "public_ip": "unknown" })))); }
+    }
+    Some((st, ip))
 }
 
 async fn tunnel_up(app: &App) -> bool {
