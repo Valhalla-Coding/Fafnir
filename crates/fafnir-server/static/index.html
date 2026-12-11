@@ -176,7 +176,7 @@ dialog::backdrop{background:var(--scrim)}
   <div class="side-foot">
     <strong id="side-conn">Checking connection</strong>
     <span>Kill switch armed</span>
-    <span>Sharing off, nothing is uploaded</span>
+    <span id="side-share">Sharing off, nothing is uploaded</span>
   </div>
 </nav>
 
@@ -282,9 +282,9 @@ dialog::backdrop{background:var(--scrim)}
     <div class="split">
       <div class="grid" style="flex:2 1 420px;min-width:0;align-self:flex-start"><table class="tb"><thead><tr><th>Connected to</th><th>Network</th><th>Role</th></tr></thead><tbody id="hubs"></tbody></table><p class="empty" id="hempty">Connecting. Like Shareaza, Fafnir keeps 2 Gnutella2 hubs and 3 Gnutella ultrapeers open.</p></div>
       <div class="dark">
-        <h2>Sharing is off</h2>
-        <p>Fafnir joins every network as a leaf that shares nothing and answers no searches.</p>
-        <div class="kv"><span>Upload slots</span><span class="mono">0</span><span>Shared folders</span><span>none</span><span>Hub or ultrapeer mode</span><span>off</span><span>Torrent seeding</span><span>off</span></div>
+        <h2 id="nshareh">Sharing is off</h2>
+        <p>Fafnir joins every network as a leaf that answers no searches and uploads nothing.</p>
+        <div class="kv"><span>Upload slots</span><span class="mono">0</span><span>Shown to hubs</span><span id="nshown">none</span><span>Hub or ultrapeer mode</span><span>off</span><span>Torrent seeding</span><span>off</span></div>
       </div>
     </div>
   </section>
@@ -402,8 +402,14 @@ dialog::backdrop{background:var(--scrim)}
     </div>
 
     <div class="card" data-pane="sharing/folders">
-      <label class="check" style="font-weight:600"><input type="checkbox" checked disabled>Disable sharing</label>
-      <div class="muted">Fafnir is download-only. Sharing folders isn't built, and nothing is ever uploaded.</div>
+      <form id="shareform" style="display:flex;flex-direction:column;gap:10px">
+        <label class="check" style="font-weight:600"><input type="checkbox" id="shareon">Share mode</label>
+        <div class="muted">Hubs are told how many files the folder below holds, so Fafnir looks like a sharing client. Nothing is ever sent: Fafnir answers no searches, accepts no connections and uploads nothing.</div>
+        <div class="pair"><label for="sharedir">Shared folder</label><span></span>
+          <input id="sharedir" class="f mono" placeholder="(download folder)"><button type="button" class="btn" data-browse="sharedir">Browse</button></div>
+        <div class="muted" id="shareinfo"></div>
+        <button class="btn primary" style="align-self:flex-start">Save</button>
+      </form>
     </div>
   </section>
 </main>
@@ -504,6 +510,10 @@ function drawNetwork() {
   const rows = [['g2', 'Gnutella2', 'Hub'], ['g1', 'Gnutella', 'Ultrapeer']].flatMap(([k, n, r]) => (h[k] || []).map(a => [a, n, r]));
   $('#hubs').innerHTML = rows.map(([a, n, r]) => `<tr><td class="mono">${esc(a)}</td><td>${n}</td><td class="muted">${r}</td></tr>`).join('');
   $('#hempty').hidden = rows.length > 0;
+  const sh = st.shown || {}, shTxt = sh.on ? `${sh.files} files, ${(sh.kb / 1048576).toFixed(1)} GB` : 'none';
+  $('#nshareh').textContent = sh.on ? 'Share mode, nothing is uploaded' : 'Sharing is off'; $('#nshown').textContent = shTxt;
+  $('#side-share').textContent = sh.on ? 'Share mode on, nothing is uploaded' : 'Sharing off, nothing is uploaded';
+  $('#shareinfo').textContent = sh.on ? 'Shown to hubs now: ' + shTxt + '.' : '';
 }
 
 // ---------- settings ----------
@@ -512,6 +522,7 @@ async function loadSettings() {
   const r = await api('/api/settings');
   settings = r.settings; cats = r.categories; hasPassword = r.has_password;
   $('#dldir').value = settings.download_dir; $('#incdir').value = settings.incomplete_dir;
+  $('#shareon').checked = settings.share_mode; $('#sharedir').value = settings.share_dir;
   $('#limit').value = settings.download_limit_kib; $('#retries').value = settings.retries; $('#forget').value = settings.forget_failed_hours;
   $('#addform').hidden = ui().hide_add; $('#timefmt').value = ui().time || '24h'; $('#showadd').checked = !ui().hide_add;
   $('#colpick').innerHTML = Object.entries(LISTS).map(([list, [title, cols]]) => `<fieldset><legend>${title}</legend>` + cols.map(([k, l]) => `<label class="check"><input type="checkbox" data-col="${list}:${k}" ${(ui().hidden?.[list] || []).includes(k) ? '' : 'checked'}>${l}</label>`).join('') + '</fieldset>').join('');
@@ -829,6 +840,7 @@ $('#foldform').onsubmit = e => {
   if ($('#caton').checked) $$('[data-cat]').forEach(i => { if (i.value.trim()) cd[i.dataset.cat] = i.value.trim(); });
   save({ download_dir: $('#dldir').value.trim(), incomplete_dir: $('#incdir').value.trim(), category_dirs: cd }, 'Folders saved.');
 };
+$('#shareform').onsubmit = e => { e.preventDefault(); save({ share_mode: $('#shareon').checked, share_dir: $('#sharedir').value.trim() }, 'Sharing saved.'); };
 $('#xferform').onsubmit = e => { e.preventDefault(); save({ download_limit_kib: Math.max(0, +$('#limit').value || 0), retries: Math.min(100, Math.max(0, +$('#retries').value || 0)), forget_failed_hours: Math.max(0, +$('#forget').value || 0) }, 'Transfers saved.'); };
 $('#dispform').onsubmit = e => {
   e.preventDefault(); const hidden = {};

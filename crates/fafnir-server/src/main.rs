@@ -341,6 +341,7 @@ async fn status(State(app): State<Arc<App>>) -> Json<Value> {
         "vpn": ip,
         "vpn_files": { "wireguard": app.vpn_dir.join("wg0.conf").exists(), "openvpn": app.vpn_dir.join("custom.ovpn").exists() },
         "hubs": { "g2": app.g2.hubs(), "g1": app.g1.hubs() },
+        "shown": { "on": s.share_mode, "files": gnutella2::SHOWN.load(std::sync::atomic::Ordering::Relaxed) >> 32, "kb": gnutella2::SHOWN.load(std::sync::atomic::Ordering::Relaxed) & 0xFFFF_FFFF },
         "download_dir": dir,
         "download_dir_writable": writable(&dir).await,
     }))
@@ -619,12 +620,25 @@ async fn remove_torrent(State(app): State<Arc<App>>, UrlPath(id): UrlPath<usize>
 /// Only while the connection guard allows traffic (tunnel up, or the proxy / direct the user chose).
 async fn keep_gnutella(app: Arc<App>) {
     loop {
+        let s = app.settings.lock().unwrap().clone();
+        let shown = if s.share_mode { library_size(s.share_path(&app.download_root)).await } else { 0 };
+        gnutella2::SHOWN.store(shown, std::sync::atomic::Ordering::Relaxed);
         if let Ok(http) = guarded_client(&app).await {
             let settings = app.settings.lock().unwrap().clone();
             let _ = tokio::join!(app.g2.maintain(&settings, &http, &app.data_dir), app.g1.maintain(&settings, &http, &app.data_dir));
         }
         tokio::time::sleep(std::time::Duration::from_secs(15)).await;
     }
+}
+
+/// Files and KB in a folder (same walk and cap as the Library page), packed as files << 32 | KB.
+async fn library_size(dir: PathBuf) -> u64 {
+    tokio::task::spawn_blocking(move || {
+        let mut out = std::collections::BTreeMap::new();
+        walk(&dir, &dir, 0, &mut out);
+        let kb: u64 = out.values().filter_map(|f| f["size"].as_u64()).sum::<u64>() / 1024;
+        (out.len() as u64) << 32 | kb.min(u32::MAX as u64)
+    }).await.unwrap_or(0)
 }
 
 fn gnutella<'a>(app: &'a App, net: &str) -> Result<&'a gnutella2::G2, (StatusCode, String)> {

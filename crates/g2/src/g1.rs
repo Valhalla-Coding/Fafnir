@@ -42,9 +42,13 @@ pub fn query(text: &str, guid: [u8; 16]) -> Msg {
     Msg { guid, kind: QUERY, ttl: 4, hops: 0, payload: p }
 }
 
-/// Our answer to a ping: port 0 and no files, since we accept nothing and share nothing.
-pub fn pong(ping: &Msg) -> Msg {
-    Msg { guid: ping.guid, kind: PONG, ttl: ping.hops.max(1), hops: 0, payload: vec![0; 14] }
+/// Our answer to a ping: port and address 0, since we accept nothing, then the library size we show
+/// (file count, KB), as Shareaza's G1Packet.cpp OnPing writes them.
+pub fn pong(ping: &Msg, files: u32, kb: u32) -> Msg {
+    let mut p = vec![0; 6];
+    p.extend(files.to_le_bytes());
+    p.extend(kb.to_le_bytes());
+    Msg { guid: ping.guid, kind: PONG, ttl: ping.hops.max(1), hops: 0, payload: p }
 }
 
 /// Hits from a query hit (0x81). The trailer (vendor, flags, servent GUID) is read from the end.

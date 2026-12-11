@@ -1,4 +1,5 @@
 //! Settings kept in DATA_DIR/settings.json. Nothing here can turn on uploading: there is no such setting.
+//! Share mode only changes what Fafnir tells hubs about its library; no file is ever sent.
 
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::{Component, Path, PathBuf}};
@@ -65,6 +66,11 @@ pub struct Settings {
     pub forget_failed_hours: u32,
     /// Page preferences (hidden columns, hidden add bar). Only the page reads them.
     pub ui: serde_json::Value,
+    /// Share mode: hubs are told how many files the shared folder holds (count and size, as Shareaza does),
+    /// but Fafnir answers no searches, accepts no connections and uploads nothing.
+    pub share_mode: bool,
+    /// The folder counted while share mode is on; empty = the download folder.
+    pub share_dir: String,
 }
 
 pub const CATEGORIES: &[(&str, &[&str])] = &[
@@ -83,7 +89,7 @@ pub fn category(file_name: &str) -> Option<&'static str> {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, openvpn_user: String::new(), openvpn_password: String::new(), auto_country: String::new(), auto_check: 5, mode: Mode::None, proxy: Proxy::default(), retries: 3, forget_failed_hours: 0, ui: serde_json::Value::Null }
+        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, openvpn_user: String::new(), openvpn_password: String::new(), auto_country: String::new(), auto_check: 5, mode: Mode::None, proxy: Proxy::default(), retries: 3, forget_failed_hours: 0, ui: serde_json::Value::Null, share_mode: false, share_dir: String::new() }
     }
 }
 
@@ -109,6 +115,7 @@ impl Settings {
     pub fn validate(&self) -> Result<(), String> {
         safe_subdir(&self.download_dir).ok_or("Download folder must be a folder inside the download root")?;
         safe_subdir(&self.incomplete_dir).ok_or("In-progress folder must be a folder inside the download root")?;
+        safe_subdir(&self.share_dir).ok_or("Shared folder must be a folder inside the download root")?;
         for (cat, dir) in &self.category_dirs {
             if !CATEGORIES.iter().any(|(c, _)| c == cat) { return Err(format!("Unknown category {cat}")); }
             safe_subdir(dir).ok_or_else(|| format!("The {cat} folder must be a folder inside the download root"))?;
@@ -133,6 +140,10 @@ impl Settings {
 
     pub fn incomplete_path(&self, root: &Path) -> PathBuf {
         if self.incomplete_dir.trim().is_empty() { self.download_path(root) } else { root.join(safe_subdir(&self.incomplete_dir).unwrap_or_default()) }
+    }
+
+    pub fn share_path(&self, root: &Path) -> PathBuf {
+        if self.share_dir.trim().is_empty() { self.download_path(root) } else { root.join(safe_subdir(&self.share_dir).unwrap_or_default()) }
     }
 
     /// Where a finished file goes: its category's folder if one is set, else the download folder.

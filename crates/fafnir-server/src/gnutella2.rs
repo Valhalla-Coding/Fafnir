@@ -1,6 +1,6 @@
 //! Fafnir's Gnutella leaf, for G2 or (with `g1`) classic Gnutella: one hub connection, searches,
 //! and hits that can be fetched over HTTP. It sends no query routing table and answers no searches,
-//! so it shares nothing.
+//! so it shares nothing. In share mode it only reports a library size (pong, LNI /LS).
 
 use g2::{Packet, client::{Hit, handshake, parse_gwc, parse_qh2}, g1};
 use serde_json::{Value, json};
@@ -23,6 +23,18 @@ pub struct G2 {
     /// One connecting round at a time.
     busy: tokio::sync::Mutex<()>,
     searches: std::sync::Arc<Mutex<HashMap<[u8; 16], (String, Vec<Hit>)>>>,
+}
+
+/// Library size shown to hubs: files << 32 | KB. 0 unless share mode is on; set by the keeper in main.rs.
+pub static SHOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn shown() -> (u32, u32) { let v = SHOWN.load(std::sync::atomic::Ordering::Relaxed); ((v >> 32) as u32, v as u32) }
+
+/// Shareaza's leaf LNI (G2Neighbour.cpp CreateLNIPacket): address 0 (we accept nothing), vendor, library status, firewalled.
+fn lni() -> Packet {
+    let (files, kb) = shown();
+    Packet::new("LNI").child(Packet::new("NA").with_payload(vec![0; 6])).child(Packet::new("V").with_payload(b"FAFN".to_vec()))
+        .child(Packet::new("LS").with_payload([files.to_be_bytes(), kb.to_be_bytes()].concat())).child(Packet::new("FW"))
 }
 
 const AGENT: &str = concat!("Fafnir ", env!("CARGO_PKG_VERSION"));
@@ -98,7 +110,18 @@ impl G2 {
         let Ok(Ok((rest, agent))) = shaken else { return false };
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
         let (mut rd, mut wr) = tokio::io::split(s);
-        tokio::spawn(async move { while let Some(b) = rx.recv().await { if wr.write_all(&b).await.is_err() { break; } } });
+        let g2 = !self.g1;
+        tokio::spawn(async move {
+            // G2: LNI on connect and every 60 s, like Shareaza (Gnutella2.LNIPeriod)
+            let mut lni_tick = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                let b = tokio::select! {
+                    b = rx.recv() => match b { Some(b) => b, None => break },
+                    _ = lni_tick.tick(), if g2 => lni().encode(),
+                };
+                if wr.write_all(&b).await.is_err() { break; }
+            }
+        });
         let (searches, pong, is_g1, known) = (self.searches.clone(), tx.clone(), self.g1, self.known.clone());
         tokio::spawn(async move {
             let mut buf = rest;
@@ -109,7 +132,7 @@ impl G2 {
                         Ok(Some((m, used))) => {
                             buf.drain(..used);
                             match m.kind {
-                                g1::PING => { let _ = pong.send(g1::pong(&m).encode()).await; }
+                                g1::PING => { let _ = pong.send({ let (f, k) = shown(); g1::pong(&m, f, k).encode() }).await; }
                                 g1::HIT => add(m.guid, g1::parse_hits(&m)),
                                 _ => {}
                             }
@@ -345,5 +368,18 @@ mod tests {
         assert_eq!(unhex(&hex(&g)), Some(g));
         assert_ne!(random_guid(), g);
         assert!(unhex("zz").is_none());
+    }
+
+    #[test]
+    fn share_mode_shows_size_only() {
+        super::SHOWN.store(12 << 32 | 3000, std::sync::atomic::Ordering::Relaxed);
+        let lni = super::lni();
+        assert_eq!(lni.get("LS").unwrap().payload, [0, 0, 0, 12, 0, 0, 0x0B, 0xB8]); // big-endian, as Shareaza writes it
+        assert_eq!(lni.get("NA").unwrap().payload, [0; 6]); // still no address to connect to
+        assert!(lni.get("FW").is_some());
+        let ping = g1::Msg { guid: [7; 16], kind: g1::PING, ttl: 1, hops: 1, payload: vec![] };
+        let (f, k) = super::shown();
+        assert_eq!(g1::pong(&ping, f, k).payload, [0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0xB8, 0x0B, 0, 0]);
+        super::SHOWN.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
