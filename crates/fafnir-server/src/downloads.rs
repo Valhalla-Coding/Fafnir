@@ -164,7 +164,7 @@ async fn fetch(dl: &Downloads, id: u64, client: &reqwest::Client, url: reqwest::
     let have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
     let mut req = client.get(url);
     if have > 0 { req = req.header(reqwest::header::RANGE, format!("bytes={have}-")); }
-    let mut resp = req.send().await.map_err(|e| format!("request failed: {e}"))?;
+    let mut resp = req.send().await.map_err(|e| format!("request failed: {}", error_chain(&e)))?;
     let status = resp.status();
     if !status.is_success() { return Err(format!("server answered {status}")); }
     let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
@@ -414,4 +414,12 @@ mod tests {
         assert!(!inc.join("movie.mkv.part").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// reqwest's own text hides the cause ("error sending request"); add timeout / refused / reset from its sources.
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut src = e.source();
+    while let Some(c) = src { out.push_str(": "); out.push_str(&c.to_string()); src = c.source(); }
+    out
 }

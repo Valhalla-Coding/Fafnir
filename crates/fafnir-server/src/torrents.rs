@@ -24,10 +24,13 @@ impl Torrents {
                 ipv4_only: true, // gluetun tunnels IPv4; an IPv6 socket could leave outside it
                 fastresume: true,
                 persistence: Some(SessionPersistenceConfig::Json { folder: Some(data_dir.join("bittorrent")) }),
+                // DHT state too, or librqbit writes it to $HOME/.cache, which is read-only in the container
+                dht: Some(librqbit::DhtSessionConfig { persistence: Some(librqbit::dht::DhtPersistenceConfig { config_filename: Some(data_dir.join("bittorrent").join("dht.json")), ..Default::default() }), ..Default::default() }),
                 client_name_and_version: Some(concat!("Fafnir/", env!("CARGO_PKG_VERSION")).into()),
                 ratelimits: librqbit::limits::LimitsConfig { download_bps: bps(kib), upload_bps: None },
                 ..Default::default()
             };
+            let _ = std::fs::create_dir_all(data_dir.join("bittorrent"));
             Session::new_with_opts(default_dir.to_path_buf(), opts).await.map_err(|e| format!("BitTorrent could not start: {e:#}"))
         }).await
     }
