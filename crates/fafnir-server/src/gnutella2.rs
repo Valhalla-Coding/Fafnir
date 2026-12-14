@@ -204,6 +204,15 @@ impl G2 {
         }))
     }
 
+    /// Every reachable source of the same file (same SHA-1) in that search, one per address.
+    pub fn sources(&self, id: &str, hit: &Hit) -> Vec<reqwest::Url> {
+        let (Some(guid), Some(sha1)) = (unhex(id), hit.sha1) else { return vec![] };
+        let s = self.searches.lock().unwrap();
+        let Some((_, hits)) = s.get(&guid) else { return vec![] };
+        let mut seen = std::collections::HashSet::new();
+        hits.iter().filter(|h| h.sha1 == Some(sha1) && seen.insert(h.addr)).filter_map(|h| h.download_url()?.parse().ok()).collect()
+    }
+
     pub fn hit(&self, id: &str, i: usize) -> Option<Hit> {
         self.searches.lock().unwrap().get(&unhex(id)?)?.1.get(i).cloned()
     }

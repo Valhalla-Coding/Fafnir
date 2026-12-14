@@ -9,7 +9,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Where a download's pieces go: `.part` in `incomplete`, the finished file wherever `settings` routes it.
 #[derive(Clone, Debug)]
-pub struct Target { pub incomplete: PathBuf, pub root: PathBuf, pub settings: crate::settings::Settings, pub sha1: Option<[u8; 20]> }
+/// `alts`: more sources of the same file (G2 hits with the same SHA-1), tried in turn when one fails, as Shareaza does.
+pub struct Target { pub incomplete: PathBuf, pub root: PathBuf, pub settings: crate::settings::Settings, pub sha1: Option<[u8; 20]>, pub alts: Vec<reqwest::Url> }
 
 impl Target {
     fn final_dir(&self, name: &str) -> PathBuf { self.settings.final_path(&self.root, name) }
@@ -132,19 +133,27 @@ impl Downloads {
         let me = self.clone();
         tokio::spawn(async move {
             let mut tries = 0;
+            let sources: Vec<reqwest::Url> = std::iter::once(url).chain(target.alts.iter().cloned()).collect();
+            let mut src = 0;
             let state = loop {
+                let url = &sources[src];
                 let res = match &via {
                     Via::Http(client) => fetch(&me, id, client, url.clone(), &target, &name, &cancel, &limit).await,
-                    Via::Ftp => fetch_ftp(&me, id, &url, &target, &name, &cancel, &limit).await,
+                    Via::Ftp => fetch_ftp(&me, id, url, &target, &name, &cancel, &limit).await,
                 };
                 match res {
                     Ok(true) => break State::Done,
                     Ok(false) => break State::Cancelled,
+                    // another source of the same file: try it at once, a try counts only when every source failed
+                    Err(_) if src + 1 < sources.len() => { src += 1; let u = sources[src].to_string(); me.update(id, |d| d.url = u); }
                     Err(e) => {
+                        src = 0;
+                        let u = sources[0].to_string();
+                        me.update(id, |d| d.url = u);
                         tries += 1;
                         me.update(id, |d| d.tries = tries);
                         // a bad hash can't get better by asking again
-                        if tries > target.settings.retries || e.contains("SHA-1") { break State::Failed(e); }
+                        if tries > target.settings.retries || (e.contains("SHA-1") && sources.len() == 1) { break State::Failed(e); }
                         me.update(id, |d| d.state = State::Retrying(e));
                         let until = tokio::time::Instant::now() + RETRY_WAIT;
                         while tokio::time::Instant::now() < until && !cancel.load(Ordering::Relaxed) { tokio::time::sleep(std::time::Duration::from_millis(250)).await; }
@@ -375,7 +384,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fafnir_sha_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let dl = Arc::new(Downloads::default());
-        let target = Target { incomplete: dir.clone(), root: dir.clone(), settings: Default::default(), sha1: Some([0; 20]) };
+        let target = Target { incomplete: dir.clone(), root: dir.clone(), settings: Default::default(), sha1: Some([0; 20]) , alts: vec![] };
         let id = dl.start(Via::Http(reqwest::Client::new()), url.parse().unwrap(), None, target, Arc::default());
         assert!(matches!(wait(&dl, id).await.state, State::Failed(_)));
         assert!(!dir.join("movie.mkv.part").exists() && !dir.join("Fafnir/movie.mkv").exists());
@@ -398,7 +407,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fafnir_retry_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let dl = Arc::new(Downloads::default());
-        let target = Target { incomplete: dir.clone(), root: dir.clone(), settings: Default::default(), sha1: None };
+        let target = Target { incomplete: dir.clone(), root: dir.clone(), settings: Default::default(), sha1: None , alts: vec![] };
         let id = dl.start(Via::Http(reqwest::Client::new()), format!("http://{addr}/a.txt").parse().unwrap(), None, target, Arc::default());
         let d = wait(&dl, id).await;
         assert_eq!((d.state, d.tries, d.path.as_deref()), (State::Done, 2, Some("Fafnir/a.txt")));
@@ -428,10 +437,26 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fafnir_queue_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let dl = Arc::new(Downloads::default());
-        let target = Target { incomplete: dir.clone(), root: dir.clone(), settings: Default::default(), sha1: None };
+        let target = Target { incomplete: dir.clone(), root: dir.clone(), settings: Default::default(), sha1: None , alts: vec![] };
         let id = dl.start(Via::Http(reqwest::Client::new()), format!("http://{addr}/uri-res/N2R?urn:sha1:X").parse().unwrap(), Some("q.txt"), target, Arc::default());
         let d = wait(&dl, id).await;
         assert_eq!((d.state, d.tries), (State::Done, 0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_another_source() {
+        let good = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = good.local_addr().unwrap();
+        tokio::spawn(async move { let (mut s, _) = good.accept().await.unwrap(); let _ = tokio::io::AsyncReadExt::read(&mut s, &mut [0; 4096]).await; s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").await.unwrap(); });
+        let dir = std::env::temp_dir().join(format!("fafnir_alts_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dl = Arc::new(Downloads::default());
+        let target = Target { incomplete: dir.clone(), root: dir.clone(), settings: Default::default(), sha1: None, alts: vec![format!("http://{addr}/b.txt").parse().unwrap()] };
+        let id = dl.start(Via::Http(reqwest::Client::new()), "http://127.0.0.1:1/a.txt".parse().unwrap(), Some("a.txt"), target, Arc::default());
+        let d = wait(&dl, id).await;
+        assert_eq!((d.state, d.tries), (State::Done, 0));
+        assert!(d.url.ends_with("/b.txt"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -457,7 +482,7 @@ mod tests {
         let mut settings = crate::settings::Settings { incomplete_dir: "inc".into(), ..Default::default() };
         settings.category_dirs.insert("video".into(), "Film".into());
         let dl = Arc::new(Downloads::default());
-        let target = Target { incomplete: inc.clone(), root: dir.clone(), settings, sha1: Some(sha1_smol::Sha1::from(b"0123456789abcdef").digest().bytes()) };
+        let target = Target { incomplete: inc.clone(), root: dir.clone(), settings, sha1: Some(sha1_smol::Sha1::from(b"0123456789abcdef").digest().bytes()) , alts: vec![] };
         let id = dl.start(Via::Http(reqwest::Client::new()), url.parse().unwrap(), None, target, Arc::default());
         let d = wait(&dl, id).await;
         assert_eq!(d.state, State::Done);

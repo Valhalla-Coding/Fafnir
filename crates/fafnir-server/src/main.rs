@@ -505,7 +505,7 @@ async fn add_download(State(app): State<Arc<App>>, Json(req): Json<AddDownload>)
     let url: reqwest::Url = req.url.trim().parse().map_err(|_| bad("not a valid link"))?;
     let via = via_for(&app, &url).await?;
     let settings = app.settings.lock().unwrap().clone();
-    let target = downloads::Target { incomplete: settings.incomplete_path(&app.download_root), root: app.download_root.clone(), settings, sha1: None };
+    let target = downloads::Target { incomplete: settings.incomplete_path(&app.download_root), root: app.download_root.clone(), settings, sha1: None, alts: vec![] };
     Ok(Json(json!({ "id": app.downloads.start(via, url, None, target, app.limiter.clone()) })))
 }
 
@@ -672,7 +672,8 @@ async fn g2_download(State(app): State<Arc<App>>, UrlPath(net): UrlPath<String>,
     let url: reqwest::Url = url.parse().map_err(|_| bad("the source gave a bad address"))?;
     let client = guarded_client(&app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
     let settings = app.settings.lock().unwrap().clone();
-    let target = downloads::Target { incomplete: settings.incomplete_path(&app.download_root), root: app.download_root.clone(), settings, sha1: hit.sha1 };
+    let alts = gnutella(&app, &net)?.sources(&req.id, &hit).into_iter().filter(|u| *u != url).collect();
+    let target = downloads::Target { incomplete: settings.incomplete_path(&app.download_root), root: app.download_root.clone(), settings, sha1: hit.sha1, alts };
     Ok(Json(json!({ "id": app.downloads.start(downloads::Via::Http(client), url, Some(&hit.name), target, app.limiter.clone()) })))
 }
 
