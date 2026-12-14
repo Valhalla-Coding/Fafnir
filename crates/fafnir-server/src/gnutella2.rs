@@ -220,8 +220,11 @@ impl G2 {
             let Some((_, hits)) = s.get(&guid) else { return };
             let mut reach = self.reach.lock().unwrap();
             if reach.len() > 20_000 { reach.clear(); }
-            hits.iter().filter(|h| h.download_url().is_some()).filter_map(|h| reach.insert(h.addr, None).is_none().then_some(h.addr))
-                .collect::<std::collections::HashSet<_>>().into_iter().collect()
+            // only hosts not seen before; a host already checked keeps its answer
+            hits.iter().filter(|h| h.download_url().is_some()).filter_map(|h| match reach.entry(h.addr) {
+                std::collections::hash_map::Entry::Vacant(e) => { e.insert(None); Some(h.addr) }
+                std::collections::hash_map::Entry::Occupied(_) => None,
+            }).collect()
         };
         for a in new {
             let (reach, settings) = (self.reach.clone(), settings.clone());
@@ -422,6 +425,7 @@ mod tests {
         g.searches.lock().unwrap().insert(guid, ("f".into(), vec![hit(up), hit(down)]));
         g.probe(&Default::default(), &hex(&guid));
         for _ in 0..50 {
+            g.probe(&Default::default(), &hex(&guid)); // the page polls, and every poll probes: answers must survive it
             let r = g.results(&hex(&guid)).unwrap();
             if !r["hits"][0]["online"].is_null() && !r["hits"][1]["online"].is_null() {
                 assert_eq!((r["hits"][0]["online"].as_bool(), r["hits"][1]["online"].as_bool()), (Some(true), Some(false)));
