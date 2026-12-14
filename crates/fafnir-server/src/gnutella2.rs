@@ -23,6 +23,8 @@ pub struct G2 {
     /// One connecting round at a time.
     busy: tokio::sync::Mutex<()>,
     searches: std::sync::Arc<Mutex<HashMap<[u8; 16], (String, Vec<Hit>)>>>,
+    /// G2 only: the UDP hub walk, started with the first search.
+    udp: tokio::sync::OnceCell<Option<std::sync::Arc<crate::g2udp::Udp>>>,
 }
 
 /// Library size shown to hubs: files << 32 | KB. 0 unless share mode is on; set by the keeper in main.rs.
@@ -173,7 +175,18 @@ impl G2 {
         let txs: Vec<_> = self.links.lock().unwrap().iter().map(|k| k.tx.clone()).collect();
         let mut sent = 0;
         for tx in txs { if tx.send(msg.clone()).await.is_ok() { sent += 1; } }
-        if sent == 0 { return Err(format!("Every {} connection closed; reconnecting, try again shortly.", self.net())); }
+        // G2 also walks hubs over UDP, as Shareaza does. Not through a proxy: SOCKS4 and HTTP proxies carry no UDP.
+        let walking = !self.g1 && settings.mode == crate::settings::Mode::None;
+        if walking {
+            let searches = self.searches.clone();
+            let udp = self.udp.get_or_init(|| async move { crate::g2udp::Udp::start(searches).await.ok() }).await;
+            if let Some(udp) = udp {
+                let open: Vec<String> = self.links.lock().unwrap().iter().map(|k| k.addr.clone()).collect();
+                let start = open.into_iter().chain(self.known.lock().unwrap().iter().cloned()).filter_map(|h| h.parse().ok()).collect();
+                tokio::spawn(udp.clone().walk(guid, text.to_string(), start));
+            }
+        }
+        if sent == 0 && !walking { return Err(format!("Every {} connection closed; reconnecting, try again shortly.", self.net())); }
         Ok(hex(&guid))
     }
 
@@ -184,6 +197,7 @@ impl G2 {
         Some(json!({
             "query": q,
             "hubs": self.hubs(),
+            "walked": self.udp.get().and_then(|u| u.as_ref()).and_then(|u| u.walked(&guid)),
             "hits": hits.iter().enumerate().map(|(i, h)| json!({
                 "i": i, "name": h.name, "size": h.size, "from": h.addr.to_string(), "downloadable": h.download_url().is_some(),
             })).collect::<Vec<_>>(),

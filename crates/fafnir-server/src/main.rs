@@ -1,6 +1,7 @@
 //! Fafnir web server: settings, connection guard and HTTP(S) downloads.
 
 mod downloads;
+mod g2udp;
 mod gnutella2;
 mod net;
 mod settings;

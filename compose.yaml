@@ -10,6 +10,7 @@ services:
       OPENVPN_CUSTOM_CONFIG: /gluetun/wireguard/boot.ovpn  # the last OpenVPN file Fafnir chose (uploaded or Auto)
       OPENVPN_USER: ${OPENVPN_USER:-}
       OPENVPN_PASSWORD: ${OPENVPN_PASSWORD:-}
+      FIREWALL_VPN_INPUT_PORTS: ${G2_UDP_PORT:-6346}  # G2 search answers (UDP) may come straight from the source; nothing serves files here
       HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE: '{"auth":"apikey","apikey":"${GLUETUN_API_KEY:?set GLUETUN_API_KEY}"}'
     volumes:
       - ./data/vpn:/gluetun/wireguard  # wg0.conf or custom.ovpn, written by Fafnir
@@ -32,6 +33,7 @@ services:
     environment:
       GLUETUN_API_KEY: ${GLUETUN_API_KEY}
       VPN_DIR: /vpn
+      FAFNIR_G2_UDP_PORT: ${G2_UDP_PORT:-6346}
     volumes:
       - ./data/fafnir:/data
       - ./data/vpn:/vpn

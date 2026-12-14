@@ -45,6 +45,9 @@ pub enum Via { Http(reqwest::Client), Ftp }
 pub enum State { Running, Done, Failed(String), Cancelled, /** failed, tries again shortly */ Retrying(String) }
 
 /// Pause between automatic tries; Gnutella hosts answer 503 while all their upload slots are busy.
+/// A queued Gnutella download gives up after this long; the shortest re-ask gap we honour, in seconds.
+const MAX_QUEUE: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
+const QUEUE_POLL_MIN: u64 = if cfg!(test) { 0 } else { 5 };
 const RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 50 } else { 60_000 });
 
 #[derive(Clone, Debug, Serialize)]
@@ -162,9 +165,28 @@ async fn fetch(dl: &Downloads, id: u64, client: &reqwest::Client, url: reqwest::
     tokio::fs::create_dir_all(dir).await.map_err(|e| format!("can't create the download folder: {e}"))?;
     let part = dir.join(format!("{name}.part"));
     let have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
-    let mut req = client.get(url);
-    if have > 0 { req = req.header(reqwest::header::RANGE, format!("bytes={have}-")); }
-    let mut resp = req.send().await.map_err(|e| format!("request failed: {}", error_chain(&e)))?;
+    // Gnutella sources (Shareaza and friends) queue a downloader that says X-Queue, and keep its place while it
+    // asks again on the same connection between pollMin and pollMax (UploadTransferHTTP.cpp). reqwest's pool
+    // keeps that connection, so asking again after pollMin holds the place.
+    let gnutella = url.path().starts_with("/uri-res/") || url.path().starts_with("/get/");
+    let queued_since = std::time::Instant::now();
+    let mut resp = loop {
+        let mut req = client.get(url.clone());
+        if have > 0 { req = req.header(reqwest::header::RANGE, format!("bytes={have}-")); }
+        if gnutella { req = req.header("X-Queue", "0.1").header("X-Features", "g2/1.0"); }
+        let resp = req.send().await.map_err(|e| format!("request failed: {}", error_chain(&e)))?;
+        let queue = resp.headers().get("x-queue").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let (true, Some(q)) = (resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE && gnutella, queue) else { break resp };
+        let _ = resp.bytes().await; // empty body; reading it hands the connection back to the pool
+        if queued_since.elapsed() > MAX_QUEUE { return Err("waited 2 hours in the source's queue".into()); }
+        let field = |k: &str| q.split(',').find_map(|f| f.trim().strip_prefix(k)?.strip_prefix('=')?.trim().parse::<u64>().ok());
+        let wait = std::time::Duration::from_secs(field("pollMin").unwrap_or(45).clamp(QUEUE_POLL_MIN, 300));
+        let place = match (field("position"), field("length")) { (Some(p), Some(l)) => format!("queued at the source, place {p} of {l}"), _ => "queued at the source".into() };
+        dl.update(id, |d| d.state = State::Retrying(place));
+        let until = tokio::time::Instant::now() + wait;
+        while tokio::time::Instant::now() < until { if cancel.load(Ordering::Relaxed) { return Ok(false); } tokio::time::sleep(std::time::Duration::from_millis(250)).await; }
+        dl.update(id, |d| d.state = State::Running);
+    };
     let status = resp.status();
     if !status.is_success() { return Err(format!("server answered {status}")); }
     let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT;
@@ -381,6 +403,35 @@ mod tests {
         let d = wait(&dl, id).await;
         assert_eq!((d.state, d.tries, d.path.as_deref()), (State::Done, 2, Some("Fafnir/a.txt")));
         assert!(dl.remove(id) && dl.list().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // A Shareaza-like source: 503 Busy Queued with X-Queue twice on one keep-alive connection, then the file.
+    #[tokio::test]
+    async fn waits_in_a_gnutella_queue_on_one_connection() {
+        use tokio::io::AsyncReadExt;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            for n in 0..3 {
+                let mut b = [0u8; 4096];
+                let k = s.read(&mut b).await.unwrap();
+                let req = String::from_utf8_lossy(&b[..k]).to_lowercase();
+                assert!(req.contains("x-queue: 0.1"), "{req}");
+                let r: &[u8] = if n < 2 { b"HTTP/1.1 503 Busy Queued\r\nX-Queue: position=2,length=5,limit=4,pollMin=0,pollMax=120,id=\"q\"\r\nContent-Length: 0\r\n\r\n" } else { b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok" };
+                s.write_all(r).await.unwrap();
+            }
+            let _ = l.accept().await; // a second connection would mean the place was lost
+            panic!("reconnected");
+        });
+        let dir = std::env::temp_dir().join(format!("fafnir_queue_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dl = Arc::new(Downloads::default());
+        let target = Target { incomplete: dir.clone(), root: dir.clone(), settings: Default::default(), sha1: None };
+        let id = dl.start(Via::Http(reqwest::Client::new()), format!("http://{addr}/uri-res/N2R?urn:sha1:X").parse().unwrap(), Some("q.txt"), target, Arc::default());
+        let d = wait(&dl, id).await;
+        assert_eq!((d.state, d.tries), (State::Done, 0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
