@@ -200,14 +200,32 @@ impl G2 {
         let s = self.searches.lock().unwrap();
         let (q, hits) = s.get(&guid)?;
         let reach = self.reach.lock().unwrap();
+        let online = |h: &Hit| if h.download_url().is_some() { reach.get(&h.addr).copied().flatten() } else { Some(false) };
+        // every source of one file (same SHA-1; a hit without one is its own file), one per address
+        let mut files: HashMap<[u8; 20], HashMap<std::net::SocketAddrV4, &Hit>> = HashMap::new();
+        for h in hits { if let Some(k) = h.sha1 { files.entry(k).or_default().entry(h.addr).or_insert(h); } }
+        let file = |h: &Hit| {
+            let srcs: Vec<&Hit> = match h.sha1 { Some(k) => files[&k].values().copied().collect(), None => vec![h] };
+            let up: Vec<&&Hit> = srcs.iter().filter(|s| online(s) == Some(true)).collect();
+            let free = up.iter().filter(|s| !s.peer.busy).count();
+            let unchecked = srcs.iter().filter(|s| online(s).is_none()).count();
+            let health = health(up.len(), free, unchecked);
+            json!({ "sources": srcs.len(), "online_sources": up.len(), "unchecked_sources": unchecked, "firewalled_sources": srcs.iter().filter(|s| s.download_url().is_none()).count(), "health": health })
+        };
         Some(json!({
             "query": q,
             "hubs": self.hubs(),
             "walked": self.udp.get().and_then(|u| u.as_ref()).and_then(|u| u.walked(&guid)),
-            "hits": hits.iter().enumerate().map(|(i, h)| json!({
-                "i": i, "name": h.name, "size": h.size, "from": h.addr.to_string(), "downloadable": h.download_url().is_some(), "url": h.download_url(),
-                "online": reach.get(&h.addr).copied().flatten(),
-            })).collect::<Vec<_>>(),
+            "hits": hits.iter().enumerate().map(|(i, h)| {
+                let mut v = json!({
+                    "i": i, "name": h.name, "size": h.size, "from": h.addr.to_string(), "downloadable": h.download_url().is_some(), "url": h.download_url(),
+                    "online": reach.get(&h.addr).copied().flatten(), "found": h.found,
+                    "client": h.peer.vendor, "busy": h.peer.busy, "stable": h.peer.stable, "speed": (h.peer.speed > 0).then_some(h.peer.speed as u64 * 125),
+                    "slots": h.peer.slots, "queued": h.peer.queued, "cached": h.peer.cached, "partial": h.peer.partial,
+                });
+                v.as_object_mut().unwrap().extend(file(h).as_object().unwrap().clone());
+                v
+            }).collect::<Vec<_>>(),
         }))
     }
 
@@ -282,6 +300,18 @@ fn unhex(s: &str) -> Option<[u8; 16]> {
     if s.len() != 32 { return None; }
     let v: Option<Vec<u8>> = (0..16).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()).collect();
     v?.try_into().ok()
+}
+
+/// File health, 0 dead to 4 great: how likely a download is to start, from the sources that answered a check.
+/// `free` counts online sources that do not say they are busy; `unchecked` ones may still turn out online.
+pub fn health(online: usize, free: usize, unchecked: usize) -> u8 {
+    match (online, free) {
+        (o, f) if o >= 3 || (o >= 2 && f >= 1) => 4,
+        (o, f) if o >= 2 || f >= 1 => 3,
+        (1, _) => 2,
+        _ if unchecked > 0 => 1,
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
@@ -419,7 +449,7 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let up = match l.local_addr().unwrap() { std::net::SocketAddr::V4(a) => a, _ => unreachable!() };
         let down: std::net::SocketAddrV4 = "127.0.0.1:1".parse().unwrap();
-        let hit = |addr: std::net::SocketAddrV4| Hit { name: "f".into(), size: None, sha1: None, addr, firewalled: false, url: Some(format!("http://{addr}/f")), index: None };
+        let hit = |addr: std::net::SocketAddrV4| Hit { name: "f".into(), size: None, sha1: Some([7; 20]), addr, firewalled: false, url: Some(format!("http://{addr}/f")), index: None, peer: Default::default(), found: 0 };
         let g = G2::default();
         let guid = random_guid();
         g.searches.lock().unwrap().insert(guid, ("f".into(), vec![hit(up), hit(down)]));
@@ -429,6 +459,9 @@ mod tests {
             let r = g.results(&hex(&guid)).unwrap();
             if !r["hits"][0]["online"].is_null() && !r["hits"][1]["online"].is_null() {
                 assert_eq!((r["hits"][0]["online"].as_bool(), r["hits"][1]["online"].as_bool()), (Some(true), Some(false)));
+                // both are sources of one file: 2 sources, 1 online and not busy
+                assert_eq!((r["hits"][1]["sources"].as_u64(), r["hits"][1]["online_sources"].as_u64(), r["hits"][1]["health"].as_u64()), (Some(2), Some(1), Some(3)));
+                assert_eq!((health(0, 0, 0), health(0, 0, 4), health(1, 0, 0), health(3, 0, 0)), (0, 1, 2, 4));
                 return;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

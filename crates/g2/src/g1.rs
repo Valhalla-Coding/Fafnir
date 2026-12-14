@@ -73,12 +73,21 @@ pub fn parse_hits(m: &Msg) -> Vec<Hit> {
         let Some(e) = body[i..].iter().position(|&b| b == 0) else { break };
         let sha1 = extensions_sha1(&body[i..i + e]);
         i += e + 1;
-        hits.push(Hit { name, size: Some(size), sha1, addr, firewalled: false, url: None, index: Some(index) });
+        hits.push(Hit { name, size: Some(size), sha1, addr, firewalled: false, url: None, index: Some(index), peer: Default::default(), found: super::client::now() });
     }
     // Trailer after the hits: vendor code (4), open-data size (1), then two flag bytes.
     let push = body.get(i + 4).is_some_and(|&n| n >= 2) && body.get(i + 5..i + 7).is_some_and(|f| (f[0] | f[1]) & 0x01 != 0);
     let fw = push || port == 0 || ip.is_private() || ip.is_loopback() || ip.is_unspecified();
-    for h in &mut hits { h.firewalled = fw; }
+    // flag byte 1 says which bits of byte 2 are set: 0x04 busy, 0x08 stable (as Shareaza reads them)
+    let f = body.get(i + 5..i + 7).filter(|_| body.get(i + 4).is_some_and(|&n| n >= 2));
+    let peer = crate::client::Peer {
+        vendor: body.get(i..i + 4).map(|v| String::from_utf8_lossy(v).into_owned()),
+        busy: f.is_some_and(|f| f[0] & f[1] & 0x04 != 0),
+        stable: f.is_some_and(|f| f[0] & f[1] & 0x08 != 0),
+        speed: u32::from_le_bytes([p[7], p[8], p[9], p[10]]),
+        ..Default::default()
+    };
+    for h in &mut hits { h.firewalled = fw; h.peer = peer.clone(); }
     hits
 }
 

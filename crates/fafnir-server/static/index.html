@@ -105,7 +105,10 @@ legend{font-weight:600;padding:0;margin-bottom:4px}
 .empty{padding:28px;text-align:center;color:var(--muted);font-size:14px}
 .bar{width:120px;height:8px;background:var(--line-soft);border-radius:4px;overflow:hidden}
 .bar i{display:block;height:8px;background:var(--accent)}
-.bar.done i{background:var(--on)}.bar.off i{background:var(--side-dim)}
+.bar.done i{background:var(--on)}
+.health{display:inline-flex;align-items:center;gap:2px;white-space:nowrap}.health i{width:5px;height:12px;border-radius:1px;background:var(--line-soft)}
+.health span{margin-left:6px}.health.h0 span,.health.h1 span{color:var(--muted)}
+.health.h2 i.f{background:var(--accent)}.health.h3 i.f,.health.h4 i.f{background:var(--on)}.health.h1 i.f{background:var(--side-dim)}.bar.off i{background:var(--side-dim)}
 .icon{width:32px;height:30px;border-radius:6px;border:1px solid var(--line);background:var(--surface);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 .icon:hover{background:var(--hover)}.icon.del{color:var(--danger)}
 .group{align-self:flex-start;display:flex;align-items:center;gap:8px;min-height:40px;padding:0 6px;border:0;background:transparent;cursor:pointer;font-size:17px;font-weight:600}
@@ -439,19 +442,32 @@ let toastT;
 const say = (t, ok = true) => { const e = $('#toast'); e.textContent = t; e.className = 'toast' + (ok ? '' : ' bad'); e.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => e.hidden = true, ok ? 3500 : 8000); };
 const run = (p, ok) => p.then(r => { if (ok) say(ok); return r; }).catch(e => { say(e.message, false); });
 
-// ---------- columns (Settings › General › Display hides them) ----------
+// ---------- columns (Settings › General › Display picks them; a 4th 'off' = hidden until ticked) ----------
 const LISTS = {
-  search: ['Search results', [['size', 'Size', 'r'], ['type', 'Type'], ['net', 'Network'], ['from', 'Source'], ['status', 'Status']]],
-  active: ['Active downloads', [['size', 'Size', 'r'], ['progress', 'Progress'], ['speed', 'Speed', 'r'], ['net', 'Network'], ['state', 'State']]],
-  failed: ['Failed downloads', [['size', 'Size', 'r'], ['net', 'Network'], ['error', 'Reason'], ['tries', 'Tries', 'r']]],
-  done: ['Completed downloads', [['size', 'Size', 'r'], ['net', 'Network'], ['state', 'State']]],
+  search: ['Search results', [['size', 'Size', 'r'], ['ext', 'Extension', '', 'off'], ['type', 'Type'], ['health', 'Health'], ['sources', 'Sources', 'r'], ['speed', 'Speed', 'r', 'off'],
+    ['queue', 'Upload queue', 'r', 'off'], ['client', 'Client', '', 'off'], ['net', 'Network'], ['from', 'Host'], ['status', 'Status'], ['found', 'Found', '', 'off']]],
+  active: ['Active downloads', [['size', 'Size', 'r'], ['progress', 'Progress'], ['pct', 'Complete', 'r', 'off'], ['got', 'Downloaded', 'r'], ['speed', 'Speed', 'r'], ['eta', 'Time left', 'r'],
+    ['sources', 'Sources', 'r'], ['host', 'Source host', '', 'off'], ['client', 'Client', '', 'off'], ['net', 'Network'], ['state', 'State'], ['added', 'Added', '', 'off']]],
+  failed: ['Failed downloads', [['size', 'Size', 'r'], ['got', 'Downloaded', 'r', 'off'], ['net', 'Network'], ['error', 'Reason'], ['tries', 'Tries', 'r'], ['sources', 'Sources', 'r', 'off'],
+    ['host', 'Last host', '', 'off'], ['client', 'Client', '', 'off'], ['ended', 'Failed at', '', 'off']]],
+  done: ['Completed downloads', [['size', 'Size', 'r'], ['net', 'Network'], ['state', 'State'], ['host', 'Source host', '', 'off'], ['client', 'Client', '', 'off'], ['ended', 'Finished', '', 'off'], ['folder', 'Folder', '', 'off']]],
   library: ['Library', [['type', 'Type'], ['size', 'Size', 'r'], ['added', 'Added'], ['folder', 'Folder']]],
 };
 const ui = () => settings?.ui || {};
 const pad = n => String(n).padStart(2, '0');
 // 24-hour YY-MM-DD HH:MM by default; "region" uses the browser's language setting, which may differ from Windows' region
 const fmtTime = secs => { const d = new Date(secs * 1000); return ui().time === 'region' ? d.toLocaleString(navigator.languages?.[0], { dateStyle: 'short', timeStyle: 'medium' }) : `${pad(d.getFullYear() % 100)}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-const shown = list => LISTS[list][1].filter(([k]) => !(ui().hidden?.[list] || []).includes(k));
+const isShown = (list, [k, , , off]) => off ? (ui().on?.[list] || []).includes(k) : !(ui().hidden?.[list] || []).includes(k);
+const shown = list => LISTS[list][1].filter(c => isShown(list, c));
+const HEALTH = ['Dead', 'Checking', 'Fair', 'Good', 'Great'];
+const ago = secs => { const m = Math.round((Date.now() / 1000 - secs) / 60); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : fmtTime(secs); };
+const dur = s => !isFinite(s) ? '' : s < 60 ? `${Math.ceil(s)} s` : s < 3600 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min`;
+const hostOf = u => { try { return new URL(u).host; } catch { return ''; } };
+// file health: 4 bars, the score from the server (online sources, busy or not), the counts in the tooltip
+const healthCell = h => {
+  const why = `${h.online_sources} of ${h.sources} source${h.sources === 1 ? '' : 's'} online` + (h.unchecked_sources ? `, ${h.unchecked_sources} not checked yet` : '') + (h.firewalled_sources ? `, ${h.firewalled_sources} firewalled` : '');
+  return `<span class="health h${h.health}" role="img" aria-label="${HEALTH[h.health]}: ${why}" title="${why}">${[1, 2, 3, 4].map(n => `<i${n <= h.health ? ' class="f"' : ''}></i>`).join('')}<span>${HEALTH[h.health]}</span></span>`;
+};
 const head = (list, extra = '') => `<th>Name</th>` + shown(list).map(([, l, c]) => `<th class="${c || ''}">${l}</th>`).join('') + extra;
 const cells = (list, row) => shown(list).map(([k, , c]) => `<td class="${c || ''}">${row[k] ?? ''}</td>`).join('');
 
@@ -526,7 +542,7 @@ async function loadSettings() {
   $('#shareon').checked = settings.share_mode; $('#sharedir').value = settings.share_dir;
   $('#limit').value = settings.download_limit_kib; $('#retries').value = settings.retries; $('#forget').value = settings.forget_failed_hours;
   $('#addform').hidden = ui().hide_add; $('#timefmt').value = ui().time || '24h'; $('#showadd').checked = !ui().hide_add;
-  $('#colpick').innerHTML = Object.entries(LISTS).map(([list, [title, cols]]) => `<fieldset><legend>${title}</legend>` + cols.map(([k, l]) => `<label class="check"><input type="checkbox" data-col="${list}:${k}" ${(ui().hidden?.[list] || []).includes(k) ? '' : 'checked'}>${l}</label>`).join('') + '</fieldset>').join('');
+  $('#colpick').innerHTML = Object.entries(LISTS).map(([list, [title, cols]]) => `<fieldset><legend>${title}</legend>` + cols.map(c => `<label class="check"><input type="checkbox" data-col="${list}:${c[0]}" ${isShown(list, c) ? 'checked' : ''}>${c[1]}</label>`).join('') + '</fieldset>').join('');
   const anyCat = Object.values(settings.category_dirs).some(v => v);
   $('#caton').checked = anyCat; $('#cats').hidden = !anyCat;
   $('#cats').innerHTML = cats.map(([c]) => `<label for="cat-${c}">${c[0].toUpperCase() + c.slice(1)}</label><input id="cat-${c}" class="f mono" data-cat="${c}" value="${esc(settings.category_dirs[c] || '')}" placeholder="(download folder)"><button type="button" class="btn" data-browse="cat-${c}">Browse</button>`).join('');
@@ -623,13 +639,16 @@ const loadF = () => { try { return { ...DEFAULT_F, ...JSON.parse(localStorage.ge
 let tabs = [], cur = -1, tabSeq = 0;
 function newTab() { tabs.push({ key: ++tabSeq, q: '', ids: {}, notes: {}, hits: [], sel: new Set(), anchor: null, sort: ['name', 1], f: loadF() }); cur = tabs.length - 1; drawSearch(); $('#q').focus(); }
 const tab = () => tabs[cur];
+const extOf = name => (name.match(/\.([^.]+)$/) || [])[1]?.toLowerCase() || '';
 const typeOf = name => { const e = (name.match(/\.([^.]+)$/) || [])[1]?.toLowerCase(); return (cats.find(([, exts]) => exts.includes(e)) || ['other'])[0]; };
 function visible(t) {
   const f = t.f, min = parseFloat(f.min) * 1e6, max = parseFloat(f.max) * 1e6;
   const rows = t.hits.filter(h => (!f.types || f.types.includes(typeOf(h.name)))
     && (!(min > 0) || (h.size || 0) >= min) && (!(max > 0) || (h.size || 0) <= max) && !(f.hideOff && (!h.downloadable || h.online === false)));
   const [k, d] = t.sort;
-  const val = h => k === 'size' ? h.size || 0 : k === 'type' ? typeOf(h.name) : k === 'net' ? NETS[h.net] : k === 'status' ? (!h.downloadable ? 3 : h.online === false ? 2 : h.online ? 0 : 1) : k === 'from' ? h.from : h.name.toLowerCase();
+  const num = { size: h => h.size || 0, health: h => h.health, sources: h => h.online_sources * 1e4 + h.sources, speed: h => h.speed || 0, queue: h => h.queued, found: h => h.found,
+    status: h => !h.downloadable ? 3 : h.online === false ? 2 : h.online ? 0 : 1 }[k];
+  const val = num || (h => k === 'type' ? typeOf(h.name) : k === 'ext' ? extOf(h.name) : k === 'net' ? NETS[h.net] : k === 'from' ? h.from : k === 'client' ? h.client || '' : h.name.toLowerCase());
   return rows.sort((a, b) => (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * d);
 }
 const COLS = () => [['name', 'Name'], ...shown('search')];
@@ -663,7 +682,10 @@ function drawResults() {
   $('#shead').innerHTML = `<th style="width:32px"><input type="checkbox" aria-label="Select all" data-act="selall" ${rows.length && rows.every(h => t.sel.has(h.key)) ? 'checked' : ''}></th>`
     + COLS().map(([k, l, c]) => `<th class="${c || ''}" aria-sort="${t.sort[0] === k ? (t.sort[1] > 0 ? 'ascending' : 'descending') : 'none'}"><button class="hb" data-sort="${k}">${l}${t.sort[0] === k ? (t.sort[1] > 0 ? ' ▲' : ' ▼') : ''}</button></th>`).join('');
   $('#srows').innerHTML = rows.map(h => `<tr data-key="${h.key}" aria-selected="${t.sel.has(h.key)}"><td><input type="checkbox" aria-label="Select ${esc(h.name)}" data-check="${h.key}" ${t.sel.has(h.key) ? 'checked' : ''}></td>
-    <td class="nm" title="${esc(h.name)}">${esc(h.name)}</td>${cells('search', { size: `<span class="mono">${size(h.size)}</span>`, type: typeOf(h.name), net: NETS[h.net], from: `<span class="mono">${esc(h.from)}</span>`, status: !h.downloadable ? '<span class="muted" title="This host can only send by connecting to Fafnir, and Fafnir accepts no incoming connections.">Firewalled</span>' : h.online === false ? '<span class="muted" title="Fafnir could not connect to this host through the tunnel.">Offline</span>' : h.online ? 'Online' : '<span class="muted">Checking</span>' })}</tr>`).join('');
+    <td class="nm" title="${esc(h.name)}">${esc(h.name)}</td>${cells('search', { size: `<span class="mono">${size(h.size)}</span>`, ext: esc(extOf(h.name)), type: typeOf(h.name), health: healthCell(h),
+      sources: `<span class="mono" title="${h.online_sources} online of ${h.sources}${h.cached ? `; this host knows ${h.cached} more` : ''}">${h.online_sources}/${h.sources}</span>`,
+      speed: h.speed ? `<span class="mono">${rate(h.speed)}</span>` : '', queue: h.slots ? `<span class="mono">${h.queued} waiting, ${h.slots} slots</span>` : '',
+      client: esc(h.client || ''), found: h.found ? ago(h.found) : '', net: NETS[h.net], from: `<span class="mono">${esc(h.from)}</span>`, status: !h.downloadable ? '<span class="muted" title="This host can only send by connecting to Fafnir, and Fafnir accepts no incoming connections.">Firewalled</span>' : h.online === false ? '<span class="muted" title="Fafnir could not connect to this host through the tunnel.">Offline</span>' : h.online ? (h.busy ? 'Online, busy' : 'Online') : '<span class="muted">Checking</span>' })}</tr>`).join('');
   $('#sempty').hidden = rows.length > 0;
   $('#sempty').textContent = t.q ? 'No results yet. They keep arriving for a minute or so.' : 'Nothing here yet.';
   const notes = Object.values(t.notes).filter(Boolean);
@@ -726,7 +748,8 @@ async function lists() {
     const net = d.url.startsWith('ftp') ? 'FTP' : /\/uri-res\/|\/get\/\d+\//.test(d.url) ? 'Gnutella' : 'HTTP';
     const group = d.state === 'running' || d.state === 'retrying' ? 'active' : d.state === 'failed' ? 'failed' : 'done';
     const state = d.state === 'done' ? 'Finished' : d.state === 'cancelled' ? 'Cancelled' : d.state === 'retrying' ? `Trying again soon (${d.tries} failed): ${d.error}` : 'Downloading';
-    return { kind: 'd', id: d.id, name: d.name, path: d.path, size: d.size, done: d.done, speed: d.state === 'running' ? sp : 0, net, group, state, error: d.error, tries: d.tries, cancelled: d.state === 'cancelled' };
+    return { kind: 'd', id: d.id, name: d.name, path: d.path, size: d.size, done: d.done, speed: d.state === 'running' ? sp : 0, net, group, state, error: d.error, tries: d.tries, cancelled: d.state === 'cancelled',
+      sources: d.sources, source: d.source, host: hostOf(d.url), client: d.client, added: d.added, ended: d.ended_at };
   }).reverse().concat(ts.map(t => ({ kind: 't', id: t.id, name: t.name, size: t.size, done: t.done, speed: (t.mbps || 0) * 1048576, net: 'BitTorrent', group: t.finished ? 'done' : t.error ? 'failed' : 'active', error: t.error, tries: '', state: t.finished ? 'Finished' : t.state === 'live' ? 'Downloading' : t.state })));
   prevT = now;
   const by = g => items.filter(i => i.group === g), act = by('active'), fail = by('failed'), done = by('done');
@@ -737,11 +760,17 @@ async function lists() {
   const remove = i => i.kind === 't' ? iconBtn('bin', `Remove ${i.name}`, `data-tremove="${i.id}"`) : iconBtn('bin', `Remove ${i.name} from the list`, `data-dremove="${i.id}"`);
   const retry = i => i.kind === 'd' ? iconBtn('retry', `Retry ${i.name}`, `data-retry="${i.id}"`) : '';
   const sizeCell = i => `<span class="mono">${size(i.size)}</span>`;
+  const mono = v => v === '' || v == null ? '' : `<span class="mono">${esc(v)}</span>`;
+  // the columns every download list can show
+  const common = i => ({ size: sizeCell(i), got: mono(size(i.done)), net: i.net, host: mono(i.host), client: esc(i.client || ''), added: i.added ? fmtTime(i.added) : '', ended: i.ended ? fmtTime(i.ended) : '',
+    sources: i.sources ? `<span class="mono" title="Trying source ${i.source + 1} of ${i.sources}">${i.source + 1} of ${i.sources}</span>` : '',
+    folder: mono(i.path ? i.path.split('/').slice(0, -1).join('/') || '/' : '') });
   $('#ahead').innerHTML = head('active', '<th></th>'); $('#fhead').innerHTML = head('failed', '<th></th>'); $('#chead').innerHTML = head('done', '<th></th>');
-  $('#arows').innerHTML = act.map(i => `<tr><td class="nm" title="${esc(i.name)}">${esc(i.name)}</td>${cells('active', { size: sizeCell(i), progress: `<div class="bar"><i style="width:${pct(i)}%"></i></div>`, speed: `<span class="mono">${rate(i.speed)}</span>`, net: i.net, state: esc(i.state) })}
+  $('#arows').innerHTML = act.map(i => `<tr><td class="nm" title="${esc(i.name)}">${esc(i.name)}</td>${cells('active', { ...common(i), progress: `<div class="bar"><i style="width:${pct(i)}%"></i></div>`, pct: i.size ? mono(pct(i).toFixed(1) + ' %') : '', speed: `<span class="mono">${rate(i.speed)}</span>`,
+      eta: i.size && i.speed > 0 ? mono(dur((i.size - i.done) / i.speed)) : '', state: esc(i.state) })}
     <td>${i.kind === 'd' ? iconBtn('x', `Cancel ${i.name}`, `data-cancel="${i.id}"`) : remove(i)}</td></tr>`).join('');
-  $('#frows').innerHTML = fail.map(i => `<tr><td class="nm" title="${esc(i.name)}">${esc(i.name)}</td>${cells('failed', { size: sizeCell(i), net: i.net, error: `<span class="no">${esc(i.error)}</span>`, tries: `<span class="mono">${i.tries}</span>` })}<td><div class="acts">${retry(i)}${remove(i)}</div></td></tr>`).join('');
-  $('#crows').innerHTML = done.map(i => `<tr><td class="nm" title="${esc(i.name)}">${fileLink(i)}</td>${cells('done', { size: sizeCell(i), net: i.net, state: esc(i.state) })}<td><div class="acts">${i.cancelled ? retry(i) : ''}${remove(i)}</div></td></tr>`).join('');
+  $('#frows').innerHTML = fail.map(i => `<tr><td class="nm" title="${esc(i.name)}">${esc(i.name)}</td>${cells('failed', { ...common(i), error: `<span class="no">${esc(i.error)}</span>`, tries: `<span class="mono">${i.tries}</span>` })}<td><div class="acts">${retry(i)}${remove(i)}</div></td></tr>`).join('');
+  $('#crows').innerHTML = done.map(i => `<tr><td class="nm" title="${esc(i.name)}">${fileLink(i)}</td>${cells('done', { ...common(i), state: esc(i.state) })}<td><div class="acts">${i.cancelled ? retry(i) : ''}${remove(i)}</div></td></tr>`).join('');
   $('#aempty').hidden = act.length > 0; $('#cempty').hidden = done.length > 0; $('#failwrap').hidden = !fail.length;
 }
 
@@ -844,9 +873,9 @@ $('#foldform').onsubmit = e => {
 $('#shareform').onsubmit = e => { e.preventDefault(); save({ share_mode: $('#shareon').checked, share_dir: $('#sharedir').value.trim() }, 'Sharing saved.'); };
 $('#xferform').onsubmit = e => { e.preventDefault(); save({ download_limit_kib: Math.max(0, +$('#limit').value || 0), retries: Math.min(100, Math.max(0, +$('#retries').value || 0)), forget_failed_hours: Math.max(0, +$('#forget').value || 0) }, 'Transfers saved.'); };
 $('#dispform').onsubmit = e => {
-  e.preventDefault(); const hidden = {};
-  $$('[data-col]').forEach(c => { if (!c.checked) { const [l, k] = c.dataset.col.split(':'); (hidden[l] ||= []).push(k); } });
-  save({ ui: { ...ui(), hide_add: !$('#showadd').checked, time: $('#timefmt').value, hidden } }, 'Display saved.').then(() => { drawResults(); lists(); if (lib.length) drawLibrary(); });
+  e.preventDefault(); const hidden = {}, on = {};
+  $$('[data-col]').forEach(c => { const [l, k] = c.dataset.col.split(':'); ((c.checked ? on : hidden)[l] ||= []).push(k); });
+  save({ ui: { ...ui(), hide_add: !$('#showadd').checked, time: $('#timefmt').value, hidden, on } }, 'Display saved.').then(() => { drawResults(); lists(); if (lib.length) drawLibrary(); });
 };
 $('#ptype').onchange = drawProxy; $('#pauth').onchange = drawProxy;
 $('#proxyform').onsubmit = e => {

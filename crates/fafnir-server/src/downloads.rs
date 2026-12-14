@@ -64,6 +64,14 @@ pub struct Download {
     pub tries: u32,
     /// The finished file, relative to the download root.
     pub path: Option<String>,
+    /// How many sources the download can try, and which one it is on (0-based).
+    pub sources: usize,
+    pub source: usize,
+    /// The program serving the file, from the source's Server header.
+    pub client: Option<String>,
+    /// Unix seconds: when it was added, and when it ended.
+    pub added: u64,
+    pub ended_at: Option<u64>,
     #[serde(skip)]
     cancel: Arc<AtomicBool>,
     #[serde(skip)]
@@ -106,7 +114,7 @@ impl Downloads {
 
     pub fn retry(self: &Arc<Self>, id: u64, via: Via, url: reqwest::Url, target: Target, limit: Arc<Limiter>) {
         let cancel = Arc::new(AtomicBool::new(false));
-        self.update(id, |d| { d.state = State::Running; d.tries = 0; d.ended = None; d.cancel = cancel.clone(); });
+        self.update(id, |d| { d.state = State::Running; d.tries = 0; d.ended = None; d.ended_at = None; d.cancel = cancel.clone(); });
         let name = self.list.lock().unwrap().iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default();
         self.spawn(id, via, url, name, target, cancel, limit);
     }
@@ -122,7 +130,7 @@ impl Downloads {
         let id = { let mut n = self.next.lock().unwrap(); *n += 1; *n };
         let name = name.map(clean_name).unwrap_or_else(|| file_name(&url));
         let cancel = Arc::new(AtomicBool::new(false));
-        self.list.lock().unwrap().push(Download { id, url: url.to_string(), name: name.clone(), size: None, done: 0, state: State::Running, tries: 0, path: None, cancel: cancel.clone(), target: Some(target.clone()), ended: None });
+        self.list.lock().unwrap().push(Download { id, url: url.to_string(), name: name.clone(), size: None, done: 0, state: State::Running, tries: 0, path: None, sources: 1 + target.alts.len(), source: 0, client: None, added: g2::client::now(), ended_at: None, cancel: cancel.clone(), target: Some(target.clone()), ended: None });
         self.spawn(id, via, url, name, target, cancel, limit);
         id
     }
@@ -145,11 +153,11 @@ impl Downloads {
                     Ok(true) => break State::Done,
                     Ok(false) => break State::Cancelled,
                     // another source of the same file: try it at once, a try counts only when every source failed
-                    Err(_) if src + 1 < sources.len() => { src += 1; let u = sources[src].to_string(); me.update(id, |d| d.url = u); }
+                    Err(_) if src + 1 < sources.len() => { src += 1; let u = sources[src].to_string(); me.update(id, |d| { d.url = u; d.source = src; d.client = None; }); }
                     Err(e) => {
                         src = 0;
                         let u = sources[0].to_string();
-                        me.update(id, |d| d.url = u);
+                        me.update(id, |d| { d.url = u; d.source = 0; });
                         tries += 1;
                         me.update(id, |d| d.tries = tries);
                         // a bad hash can't get better by asking again
@@ -162,7 +170,7 @@ impl Downloads {
                     }
                 }
             };
-            me.update(id, |d| { d.state = state; d.ended = Some(std::time::Instant::now()); });
+            me.update(id, |d| { d.state = state; d.ended = Some(std::time::Instant::now()); d.ended_at = Some(g2::client::now()); });
         });
     }
 }
@@ -184,6 +192,8 @@ async fn fetch(dl: &Downloads, id: u64, client: &reqwest::Client, url: reqwest::
         if have > 0 { req = req.header(reqwest::header::RANGE, format!("bytes={have}-")); }
         if gnutella { req = req.header("X-Queue", "0.1").header("X-Features", "g2/1.0"); }
         let resp = req.send().await.map_err(|e| format!("request failed: {}", error_chain(&e)))?;
+        let server = resp.headers().get(reqwest::header::SERVER).and_then(|v| v.to_str().ok()).map(|v| v.chars().take(60).collect::<String>());
+        if server.is_some() { dl.update(id, |d| d.client = server); }
         let queue = resp.headers().get("x-queue").and_then(|v| v.to_str().ok()).map(str::to_string);
         let (true, Some(q)) = (resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE && gnutella, queue) else { break resp };
         let _ = resp.bytes().await; // empty body; reading it hands the connection back to the pool
@@ -448,7 +458,7 @@ mod tests {
     async fn falls_back_to_another_source() {
         let good = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = good.local_addr().unwrap();
-        tokio::spawn(async move { let (mut s, _) = good.accept().await.unwrap(); let _ = tokio::io::AsyncReadExt::read(&mut s, &mut [0; 4096]).await; s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").await.unwrap(); });
+        tokio::spawn(async move { let (mut s, _) = good.accept().await.unwrap(); let _ = tokio::io::AsyncReadExt::read(&mut s, &mut [0; 4096]).await; s.write_all(b"HTTP/1.1 200 OK\r\nserver: Shareaza 2.7.10.2\r\ncontent-length: 2\r\n\r\nok").await.unwrap(); });
         let dir = std::env::temp_dir().join(format!("fafnir_alts_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let dl = Arc::new(Downloads::default());
@@ -457,6 +467,7 @@ mod tests {
         let d = wait(&dl, id).await;
         assert_eq!((d.state, d.tries), (State::Done, 0));
         assert!(d.url.ends_with("/b.txt"));
+        assert_eq!((d.sources, d.source, d.client.as_deref(), d.ended_at.is_some()), (2, 1, Some("Shareaza 2.7.10.2"), true));
         let _ = std::fs::remove_dir_all(dir);
     }
 

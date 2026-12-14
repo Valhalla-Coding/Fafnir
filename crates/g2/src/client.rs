@@ -18,6 +18,27 @@ pub struct Hit {
     pub url: Option<String>,
     /// Gnutella file index, for /get/<index>/<name> when there is no SHA-1.
     pub index: Option<u32>,
+    /// What the sending node says about itself (QH2 /V, /SS, /HG, BUSY, UNSTA).
+    pub peer: Peer,
+    /// When the hit arrived, Unix seconds.
+    pub found: u64,
+}
+
+pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+
+/// Node status from a hit, as Shareaza reads it. Speed is in kbit/s.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Peer {
+    pub vendor: Option<String>,
+    pub busy: bool,
+    pub stable: bool,
+    pub speed: u32,
+    pub slots: u8,
+    pub queued: u16,
+    /// Other sources the node knows for this file (/H/CSC).
+    pub cached: u16,
+    /// Bytes the node has, when it holds only part of the file (/H/PART).
+    pub partial: Option<u32>,
 }
 
 impl Hit {
@@ -39,6 +60,11 @@ pub fn parse_qh2(p: &Packet) -> Option<([u8; 16], Vec<Hit>)> {
     let guid: [u8; 16] = p.payload[1..17].try_into().ok()?; // payload = hop count, then the search GUID
     let mut addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
     let mut firewalled = false;
+    let mut peer = Peer { stable: true, ..Default::default() };
+    // hit groups: (queued, uploads, speed) per group id 0..8, group 0 also from /SS
+    let mut groups = [None::<(u16, u8, u32)>; 8];
+    let le16 = |b: &[u8]| u16::from_le_bytes([b[0], b[1]]);
+    let le32 = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     for c in &p.children {
         match c.name.as_slice() {
             b"NA" if c.payload.len() == 6 => {
@@ -46,13 +72,27 @@ pub fn parse_qh2(p: &Packet) -> Option<([u8; 16], Vec<Hit>)> {
                 addr = SocketAddrV4::new(Ipv4Addr::new(b[0], b[1], b[2], b[3]), u16::from_le_bytes([b[4], b[5]]));
             }
             b"FW" => firewalled = true,
-            b"SS" if !c.payload.is_empty() => firewalled |= c.payload[0] & 0x01 != 0,
+            b"BUSY" => peer.busy = true,
+            b"UNSTA" => peer.stable = false,
+            b"V" if c.payload.len() >= 4 => peer.vendor = Some(String::from_utf8_lossy(&c.payload[..4]).into_owned()),
+            b"SS" if !c.payload.is_empty() => {
+                let b = &c.payload;
+                firewalled |= b[0] & 0x01 != 0;
+                peer.busy = b[0] & 0x02 != 0;
+                peer.stable = b[0] & 0x04 != 0;
+                if b.len() >= 8 { groups[0] = Some((le16(&b[5..7]), b[7], le32(&b[1..5]))); }
+            }
+            b"HG" => {
+                let st = c.get("SS").filter(|s| s.payload.len() >= 7).map(|s| (le16(&s.payload[0..2]), s.payload[2], le32(&s.payload[3..7])));
+                if let (Some(st), Some(&g)) = (st, c.payload.first()) { if g < 8 { groups[g as usize] = Some(st); } }
+            }
             _ => {}
         }
     }
     firewalled |= is_private(*addr.ip());
     let hits = p.children.iter().filter(|c| c.name == b"H").filter_map(|h| {
-        let mut hit = Hit { name: String::new(), size: None, sha1: None, addr, firewalled, url: None, index: None };
+        let mut hit = Hit { name: String::new(), size: None, sha1: None, addr, firewalled, url: None, index: None, peer: peer.clone(), found: now() };
+        let mut group = 0;
         for c in &h.children {
             let b = &c.payload;
             match c.name.as_slice() {
@@ -66,8 +106,15 @@ pub fn parse_qh2(p: &Packet) -> Option<([u8; 16], Vec<Hit>)> {
                     }
                 }
                 b"URL" if !b.is_empty() => hit.url = Some(String::from_utf8_lossy(b).into_owned()),
+                b"G" if !b.is_empty() => group = (b[0] as usize).min(7),
+                b"CSC" if b.len() >= 2 => hit.peer.cached = le16(b),
+                b"PART" if b.len() >= 4 => hit.peer.partial = Some(le32(b)),
                 _ => {}
             }
+        }
+        if let Some((queued, slots, speed)) = groups[group] {
+            (hit.peer.queued, hit.peer.slots, hit.peer.speed) = (queued, slots, speed);
+            if slots > 0 { hit.peer.busy = slots as u16 <= queued; }
         }
         // DN last: without /SZ its first 4 bytes are the size
         let dn = &h.get("DN")?.payload;
@@ -172,6 +219,23 @@ mod tests {
         assert_eq!((h.name.as_str(), h.size, h.firewalled), ("Mastering Ubuntu.pdf", Some(5000), false));
         assert_eq!(h.addr.to_string(), "83.164.199.135:46125");
         assert_eq!(h.download_url().unwrap(), format!("http://83.164.199.135:46125/uri-res/N2R?urn:sha1:{}", base32(&sha)));
+    }
+
+    #[test]
+    fn reads_peer_status_and_hit_groups() {
+        let ss = [vec![0x04], 800u32.to_le_bytes().to_vec(), 3u16.to_le_bytes().to_vec(), vec![2]].concat();
+        let hg = Packet::new("HG").child(Packet::new("SS").with_payload([1u16.to_le_bytes().to_vec(), vec![4], 2000u32.to_le_bytes().to_vec()].concat())).with_payload(vec![1]);
+        let file = |g: Option<u8>| {
+            let mut h = Packet::new("H").child(Packet::new("DN").with_payload(vec![1, 0, 0, 0, b'a'])).child(Packet::new("CSC").with_payload(5u16.to_le_bytes().to_vec()));
+            if let Some(g) = g { h = h.child(Packet::new("G").with_payload(vec![g])); }
+            h
+        };
+        let p = qh2(vec![Packet::new("NA").with_payload(vec![8, 8, 8, 8, 1, 2]), Packet::new("V").with_payload(b"RAZA".to_vec()), Packet::new("SS").with_payload(ss), hg, file(None), file(Some(1))]);
+        let (decoded, _) = Packet::decode(&p.encode()).unwrap().unwrap();
+        let hits = parse_qh2(&decoded).unwrap().1;
+        let (a, b) = (&hits[0].peer, &hits[1].peer);
+        assert_eq!((a.vendor.as_deref(), a.stable, a.busy, a.speed, a.queued, a.slots, a.cached), (Some("RAZA"), true, true, 800, 3, 2, 5));
+        assert_eq!((b.speed, b.queued, b.slots, b.busy), (2000, 1, 4, false));
     }
 
     #[test]
