@@ -660,7 +660,9 @@ async fn g2_search(State(app): State<Arc<App>>, UrlPath(net): UrlPath<String>, J
 }
 
 async fn g2_results(State(app): State<Arc<App>>, UrlPath((net, id)): UrlPath<(String, String)>) -> Res {
-    gnutella(&app, &net)?.results(&id).map(Json).ok_or((StatusCode::NOT_FOUND, "no such search".into()))
+    let g = gnutella(&app, &net)?;
+    if guarded_client(&app).await.is_ok() { let s = app.settings.lock().unwrap().clone(); g.probe(&s, &id); } // only with the tunnel up
+    g.results(&id).map(Json).ok_or((StatusCode::NOT_FOUND, "no such search".into()))
 }
 
 #[derive(Deserialize)]

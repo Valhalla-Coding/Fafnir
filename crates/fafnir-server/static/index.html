@@ -220,7 +220,7 @@ dialog::backdrop{background:var(--scrim)}
                 <input id="fmin" class="f mono" inputmode="numeric" placeholder="0"><input id="fmax" class="f mono" inputmode="numeric" placeholder="no limit"></div>
             </fieldset>
             <fieldset><legend>Sources</legend>
-              <label class="check"><input type="checkbox" id="ffw">Hide firewalled hosts</label>
+              <label class="check"><input type="checkbox" id="ffw">Hide offline and firewalled sources</label>
             </fieldset>
           </div>
           <div class="row" style="border-top:1px solid var(--line-soft);padding-top:12px">
@@ -617,7 +617,7 @@ async function browse(path) {
 
 // ---------- search ----------
 const NETS = { g2: 'Gnutella2', g1: 'Gnutella' };
-const DEFAULT_F = { nets: { g2: true, g1: true }, types: null, min: '', max: '', hideFw: false };
+const DEFAULT_F = { nets: { g2: true, g1: true }, types: null, min: '', max: '', hideOff: true };
 const loadF = () => { try { return { ...DEFAULT_F, ...JSON.parse(localStorage.getItem('fafnir.filters')) }; } catch { return { ...DEFAULT_F }; } };
 let tabs = [], cur = -1, tabSeq = 0;
 function newTab() { tabs.push({ key: ++tabSeq, q: '', ids: {}, notes: {}, hits: [], sel: new Set(), anchor: null, sort: ['name', 1], f: loadF() }); cur = tabs.length - 1; drawSearch(); $('#q').focus(); }
@@ -626,9 +626,9 @@ const typeOf = name => { const e = (name.match(/\.([^.]+)$/) || [])[1]?.toLowerC
 function visible(t) {
   const f = t.f, min = parseFloat(f.min) * 1e6, max = parseFloat(f.max) * 1e6;
   const rows = t.hits.filter(h => (!f.types || f.types.includes(typeOf(h.name)))
-    && (!(min > 0) || (h.size || 0) >= min) && (!(max > 0) || (h.size || 0) <= max) && !(f.hideFw && !h.downloadable));
+    && (!(min > 0) || (h.size || 0) >= min) && (!(max > 0) || (h.size || 0) <= max) && !(f.hideOff && (!h.downloadable || h.online === false)));
   const [k, d] = t.sort;
-  const val = h => k === 'size' ? h.size || 0 : k === 'type' ? typeOf(h.name) : k === 'net' ? NETS[h.net] : k === 'status' ? (h.downloadable ? 0 : 1) : k === 'from' ? h.from : h.name.toLowerCase();
+  const val = h => k === 'size' ? h.size || 0 : k === 'type' ? typeOf(h.name) : k === 'net' ? NETS[h.net] : k === 'status' ? (!h.downloadable ? 3 : h.online === false ? 2 : h.online ? 0 : 1) : k === 'from' ? h.from : h.name.toLowerCase();
   return rows.sort((a, b) => (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * d);
 }
 const COLS = () => [['name', 'Name'], ...shown('search')];
@@ -647,12 +647,12 @@ function drawFilters() {
   $$('[data-ftype]').forEach(c => c.checked = !f.types || f.types.includes(c.dataset.ftype));
   if (document.activeElement !== $('#fmin')) $('#fmin').value = f.min;
   if (document.activeElement !== $('#fmax')) $('#fmax').value = f.max;
-  $('#ffw').checked = f.hideFw;
+  $('#ffw').checked = f.hideOff;
   const chips = [];
   if (!f.nets.g1 || !f.nets.g2) chips.push(Object.keys(NETS).filter(k => f.nets[k]).map(k => NETS[k]).join(', ') || 'No network');
   if (f.types) chips.push(f.types.length ? f.types.map(x => x[0].toUpperCase() + x.slice(1)).join(', ') : 'No file types');
   if (f.min || f.max) chips.push(`${f.min || 0} to ${f.max || 'any'} MB`);
-  if (f.hideFw) chips.push('No firewalled hosts');
+  if (f.hideOff) chips.push('Reachable sources only');
   $('#fchips').innerHTML = chips.map(c => `<span class="fchip">${esc(c)}</span>`).join('');
   $('#flabel').textContent = chips.length ? `Filters (${chips.length})` : 'Filters';
 }
@@ -662,7 +662,7 @@ function drawResults() {
   $('#shead').innerHTML = `<th style="width:32px"><input type="checkbox" aria-label="Select all" data-act="selall" ${rows.length && rows.every(h => t.sel.has(h.key)) ? 'checked' : ''}></th>`
     + COLS().map(([k, l, c]) => `<th class="${c || ''}" aria-sort="${t.sort[0] === k ? (t.sort[1] > 0 ? 'ascending' : 'descending') : 'none'}"><button class="hb" data-sort="${k}">${l}${t.sort[0] === k ? (t.sort[1] > 0 ? ' ▲' : ' ▼') : ''}</button></th>`).join('');
   $('#srows').innerHTML = rows.map(h => `<tr data-key="${h.key}" aria-selected="${t.sel.has(h.key)}"><td><input type="checkbox" aria-label="Select ${esc(h.name)}" data-check="${h.key}" ${t.sel.has(h.key) ? 'checked' : ''}></td>
-    <td class="nm" title="${esc(h.name)}">${esc(h.name)}</td>${cells('search', { size: `<span class="mono">${size(h.size)}</span>`, type: typeOf(h.name), net: NETS[h.net], from: `<span class="mono">${esc(h.from)}</span>`, status: h.downloadable ? 'Ready' : '<span class="muted" title="This host can only send by connecting to Fafnir, and Fafnir accepts no incoming connections.">Firewalled</span>' })}</tr>`).join('');
+    <td class="nm" title="${esc(h.name)}">${esc(h.name)}</td>${cells('search', { size: `<span class="mono">${size(h.size)}</span>`, type: typeOf(h.name), net: NETS[h.net], from: `<span class="mono">${esc(h.from)}</span>`, status: !h.downloadable ? '<span class="muted" title="This host can only send by connecting to Fafnir, and Fafnir accepts no incoming connections.">Firewalled</span>' : h.online === false ? '<span class="muted" title="Fafnir could not connect to this host through the tunnel.">Offline</span>' : h.online ? 'Online' : '<span class="muted">Checking</span>' })}</tr>`).join('');
   $('#sempty').hidden = rows.length > 0;
   $('#sempty').textContent = t.q ? 'No results yet. They keep arriving for a minute or so.' : 'Nothing here yet.';
   const notes = Object.values(t.notes).filter(Boolean);
@@ -821,7 +821,7 @@ function readFilters() {
   f.nets = Object.fromEntries($$('[data-fnet]').map(c => [c.dataset.fnet, c.checked]));
   f.types = on.length === all.length ? null : on;
   f.min = $('#fmin').value.replace(/[^\d.]/g, ''); f.max = $('#fmax').value.replace(/[^\d.]/g, '');
-  f.hideFw = $('#ffw').checked;
+  f.hideOff = $('#ffw').checked;
   drawFilters(); drawResults();
 }
 $('#fpop').addEventListener('input', readFilters);

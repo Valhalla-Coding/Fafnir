@@ -25,7 +25,12 @@ pub struct G2 {
     searches: std::sync::Arc<Mutex<HashMap<[u8; 16], (String, Vec<Hit>)>>>,
     /// G2 only: the UDP hub walk, started with the first search.
     udp: tokio::sync::OnceCell<Option<std::sync::Arc<crate::g2udp::Udp>>>,
+    /// Result hosts checked once with a TCP connect through the tunnel: None = checking, Some(false) = offline.
+    reach: std::sync::Arc<Mutex<HashMap<std::net::SocketAddrV4, Option<bool>>>>,
 }
+
+/// Source checks at once; each is one TCP connect, closed right away.
+static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
 
 /// Library size shown to hubs: files << 32 | KB. 0 unless share mode is on; set by the keeper in main.rs.
 pub static SHOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -194,23 +199,50 @@ impl G2 {
         let guid = unhex(id)?;
         let s = self.searches.lock().unwrap();
         let (q, hits) = s.get(&guid)?;
+        let reach = self.reach.lock().unwrap();
         Some(json!({
             "query": q,
             "hubs": self.hubs(),
             "walked": self.udp.get().and_then(|u| u.as_ref()).and_then(|u| u.walked(&guid)),
             "hits": hits.iter().enumerate().map(|(i, h)| json!({
-                "i": i, "name": h.name, "size": h.size, "from": h.addr.to_string(), "downloadable": h.download_url().is_some(),
+                "i": i, "name": h.name, "size": h.size, "from": h.addr.to_string(), "downloadable": h.download_url().is_some(), "url": h.download_url(),
+                "online": reach.get(&h.addr).copied().flatten(),
             })).collect::<Vec<_>>(),
         }))
     }
 
-    /// Every reachable source of the same file (same SHA-1) in that search, one per address.
+    /// Checks each new downloadable host in a search once: can we open a TCP connection to it (through the tunnel or proxy)?
+    /// Hosts that can't be reached are shown as offline. The connection is closed without a request.
+    pub fn probe(&self, settings: &crate::settings::Settings, id: &str) {
+        let Some(guid) = unhex(id) else { return };
+        let new: Vec<std::net::SocketAddrV4> = {
+            let s = self.searches.lock().unwrap();
+            let Some((_, hits)) = s.get(&guid) else { return };
+            let mut reach = self.reach.lock().unwrap();
+            if reach.len() > 20_000 { reach.clear(); }
+            hits.iter().filter(|h| h.download_url().is_some()).filter_map(|h| reach.insert(h.addr, None).is_none().then_some(h.addr))
+                .collect::<std::collections::HashSet<_>>().into_iter().collect()
+        };
+        for a in new {
+            let (reach, settings) = (self.reach.clone(), settings.clone());
+            tokio::spawn(async move {
+                let Ok(_slot) = PROBES.acquire().await else { return };
+                let ok = matches!(timeout(Duration::from_secs(10), crate::net::connect(&settings, &a.to_string())).await, Ok(Ok(_)));
+                reach.lock().unwrap().insert(a, Some(ok));
+            });
+        }
+    }
+
+    /// Every reachable source of the same file (same SHA-1) in that search, one per address, those that answered a check first.
     pub fn sources(&self, id: &str, hit: &Hit) -> Vec<reqwest::Url> {
         let (Some(guid), Some(sha1)) = (unhex(id), hit.sha1) else { return vec![] };
         let s = self.searches.lock().unwrap();
         let Some((_, hits)) = s.get(&guid) else { return vec![] };
         let mut seen = std::collections::HashSet::new();
-        hits.iter().filter(|h| h.sha1 == Some(sha1) && seen.insert(h.addr)).filter_map(|h| h.download_url()?.parse().ok()).collect()
+        let reach = self.reach.lock().unwrap();
+        let mut v: Vec<(&Hit, Option<bool>)> = hits.iter().filter(|h| h.sha1 == Some(sha1) && seen.insert(h.addr)).map(|h| (h, reach.get(&h.addr).copied().flatten())).collect();
+        v.sort_by_key(|(_, r)| match r { Some(true) => 0, None => 1, Some(false) => 2 });
+        v.into_iter().filter_map(|(h, _)| h.download_url()?.parse().ok()).collect()
     }
 
     pub fn hit(&self, id: &str, i: usize) -> Option<Hit> {
@@ -377,6 +409,27 @@ mod tests {
         assert_eq!(g.hubs(), [format!("{good_addr} (Good)")]);
         assert!(std::fs::read_to_string(dir.join("hosts-g2.txt")).unwrap().contains(&good_addr));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn probe_marks_unreachable_sources_offline() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up = match l.local_addr().unwrap() { std::net::SocketAddr::V4(a) => a, _ => unreachable!() };
+        let down: std::net::SocketAddrV4 = "127.0.0.1:1".parse().unwrap();
+        let hit = |addr: std::net::SocketAddrV4| Hit { name: "f".into(), size: None, sha1: None, addr, firewalled: false, url: Some(format!("http://{addr}/f")), index: None };
+        let g = G2::default();
+        let guid = random_guid();
+        g.searches.lock().unwrap().insert(guid, ("f".into(), vec![hit(up), hit(down)]));
+        g.probe(&Default::default(), &hex(&guid));
+        for _ in 0..50 {
+            let r = g.results(&hex(&guid)).unwrap();
+            if !r["hits"][0]["online"].is_null() && !r["hits"][1]["online"].is_null() {
+                assert_eq!((r["hits"][0]["online"].as_bool(), r["hits"][1]["online"].as_bool()), (Some(true), Some(false)));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("probe never finished");
     }
 
     #[test]
