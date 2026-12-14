@@ -106,6 +106,14 @@ legend{font-weight:600;padding:0;margin-bottom:4px}
 .bar{width:120px;height:8px;background:var(--line-soft);border-radius:4px;overflow:hidden}
 .bar i{display:block;height:8px;background:var(--accent)}
 .bar.done i{background:var(--on)}
+.stage{position:relative;background:var(--ink);border-radius:12px;overflow:hidden}
+.stage video{display:block;width:100%;max-height:58vh;background:var(--ink)}.stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--ink)}
+.btn.danger{color:var(--danger)}
+.refs{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
+.refs figure{margin:0;background:var(--surface);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+.refs img{width:100%;aspect-ratio:16/9;object-fit:contain;background:var(--ink)}
+.refs figcaption{display:flex;align-items:center;gap:6px;padding:6px 8px;font-size:12px}.refs figcaption span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tb a[data-play]{color:var(--link)}
 .health{display:inline-flex;align-items:center;gap:2px;white-space:nowrap}.health i{width:5px;height:12px;border-radius:1px;background:var(--line-soft)}
 .health span{margin-left:6px}.health.h0 span,.health.h1 span{color:var(--muted)}
 .health.h2 i.f{background:var(--accent)}.health.h3 i.f,.health.h4 i.f{background:var(--on)}.health.h1 i.f{background:var(--side-dim)}.bar.off i{background:var(--side-dim)}
@@ -173,7 +181,7 @@ dialog::backdrop{background:var(--scrim)}
   <button class="nav" data-go="downloads"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Downloads<span class="count mono" id="nav-count">0</span></button>
   <button class="nav" data-go="library"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l4 1-3 15-4-1z"/></svg>Library</button>
   <button class="nav" data-go="media"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg>Media preview</button>
-  <button class="nav" data-go="frame"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><circle cx="12" cy="12" r="3"/></svg>Framefinder</button>
+  <button class="nav" data-go="frame"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><circle cx="12" cy="12" r="3"/></svg>FrameFinder</button>
   <button class="nav" data-go="network"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.3 11l9.4-5M7.3 13l9.4 5"/></svg>Network</button>
   <button class="nav" data-go="vpn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>VPN</button>
   <button class="nav" data-go="settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Settings</button>
@@ -276,8 +284,36 @@ dialog::backdrop{background:var(--scrim)}
     <div class="row"><div class="t2" id="libcats"></div><span class="grow"></span><label for="libq" class="vh">Filter by name</label><input id="libq" class="f" type="search" placeholder="Filter by name" style="flex:0 1 260px"></div>
     <div class="grid" style="max-height:none"><table class="tb"><thead><tr id="lhead"></tr></thead><tbody id="lrows"></tbody></table><p class="empty" id="lempty">No finished files yet.</p></div>
   </section>
-  <section data-view="media" hidden><h1>Media preview</h1><p class="card">Frame-by-frame preview, "Add Frame to FrameFinder" and "Scan and delete" arrive in a later step.</p></section>
-  <section data-view="frame" hidden><h1>Framefinder</h1><p class="card">Matching finished videos against reference frames ("skip every x frames") arrives in the next step.</p></section>
+  <!-- MEDIA PREVIEW -->
+  <section data-view="media" style="display:flex;flex-direction:column;gap:14px" hidden>
+    <div class="row" style="align-items:end;gap:12px"><h1 style="flex:1 1 300px">Media preview</h1><label for="mpick" class="vh">Video</label><select id="mpick" class="f" style="flex:0 1 440px"></select></div>
+    <p class="card" id="mnone">Pick a finished video above, or press a video's name in the Library or under Downloads.</p>
+    <div id="mbox" style="display:flex;flex-direction:column;gap:10px;max-width:1100px" hidden>
+      <div class="stage"><video id="mvid" controls playsinline preload="metadata"></video><img id="mstill" alt="The paused frame" hidden></div>
+      <div class="row" id="mseekrow" hidden><label for="mseek" class="vh">Position in the video</label><input id="mseek" type="range" min="0" step="0.1" value="0" style="flex:1"></div>
+      <div class="row"><button class="btn quiet" data-act="mprev">Back one frame</button><button class="btn quiet" data-act="mnext">Forward one frame</button><span class="mono" id="mtime"></span>
+        <span class="grow"></span><button class="btn" data-act="maddref">Add frame to FrameFinder</button><button class="btn quiet danger" data-act="mscandel">Scan and delete if no match</button></div>
+      <p class="muted">Left and right arrow keys step one frame, with Shift one second. <span id="mnote"></span></p>
+    </div>
+  </section>
+
+  <!-- FRAMEFINDER -->
+  <section data-view="frame" style="display:flex;flex-direction:column;gap:14px" hidden>
+    <h1>FrameFinder</h1>
+    <p class="muted" style="max-width:720px;margin:0">Finds the finished videos that contain one of your reference frames. Add a frame from Media preview, or upload a picture.</p>
+    <div class="row"><h2 style="flex:1">Reference frames <span class="mono muted" id="refcount"></span></h2><label class="btn quiet" style="display:inline-flex;align-items:center">Upload a picture<input type="file" id="refup" accept="image/png,image/jpeg,image/bmp,image/webp" class="vh" multiple></label></div>
+    <div class="refs" id="refs"></div>
+    <form class="card" id="ffform" style="max-width:none">
+      <div class="row" style="gap:20px">
+        <label class="row">Skip <input id="ffskip" class="f mono" type="number" min="0" max="500" style="width:80px"> frames between checks</label>
+        <label class="row">A match is <input id="ffthr" class="f mono" type="number" min="1" max="100" style="width:80px"> % or more</label>
+        <span class="grow"></span><button class="btn primary" id="ffgo">Scan the Library's videos</button><button type="button" class="btn quiet" data-act="ffstop" id="ffstop" hidden>Stop</button>
+      </div>
+      <p class="muted" style="margin:0">Fewer skipped frames find short moments but take longer. A scan stops at a video's first match.</p>
+    </form>
+    <div class="row"><h2 style="flex:1">Results</h2><span class="muted" id="ffprog"></span><button class="btn quiet danger" data-act="ffdelete" id="ffdel" hidden></button></div>
+    <div class="grid" style="max-height:none"><table class="tb"><thead><tr><th>Name</th><th class="r">Score</th><th>Reference</th><th class="r">At</th><th>Result</th></tr></thead><tbody id="ffrows"></tbody></table><p class="empty" id="ffempty">No scan yet.</p></div>
+  </section>
 
   <!-- NETWORK -->
   <section data-view="network" style="display:flex;flex-direction:column;gap:18px" hidden>
@@ -480,6 +516,7 @@ function go(v, tab) {
   $$('.nav').forEach(b => b.dataset.go === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (v === 'settings') drawSettingsTabs();
   if (v === 'library') library();
+  if (v === 'media' || v === 'frame') { library(); drawRefs(); ffPoll(); }
   location.hash = v;
 }
 function drawSettingsTabs() {
@@ -738,7 +775,9 @@ const ICON = {
   x: '<path d="M6 6l12 12M18 6L6 18"/>', bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', retry: '<path d="M20 12a8 8 0 1 1-3-6.2M20 4v5h-5"/>',
 };
 const iconBtn = (kind, label, attr) => `<button class="icon${kind === 'retry' ? '' : ' del'}" aria-label="${esc(label)}" title="${esc(label.split(' ')[0])}" ${attr}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">${ICON[kind]}</svg></button>`;
-const fileLink = (i) => i.path ? `<a href="./api/library/file?path=${encodeURIComponent(i.path)}" target="_blank" rel="noopener" title="Open ${esc(i.name)}">${esc(i.name)}</a>` : esc(i.name);
+const isVideo = n => VIDEO.includes(extOf(n));
+const fileLink = (i) => !i.path ? esc(i.name) : isVideo(i.name) ? `<a href="#media" data-play="${esc(i.path)}" title="Play ${esc(i.name)}">${esc(i.name)}</a>`
+  : `<a href="./api/library/file?path=${encodeURIComponent(i.path)}" target="_blank" rel="noopener" title="Open ${esc(i.name)}">${esc(i.name)}</a>`;
 async function lists() {
   const [ds, ts] = await Promise.all([api('/api/downloads').catch(() => []), api('/api/torrents').catch(() => [])]);
   const now = Date.now(), dt = (now - prevT) / 1000;
@@ -778,7 +817,7 @@ async function lists() {
 let lib = [], libCat = 'all';
 async function library() {
   const r = await api('/api/library').catch(e => { say(e.message, false); return null; });
-  if (r) { lib = r; drawLibrary(); }
+  if (r) { lib = r; drawLibrary(); drawPick(); }
 }
 function drawLibrary() {
   const counts = lib.reduce((m, f) => (m[f.category] = (m[f.category] || 0) + 1, m), {});
@@ -793,6 +832,112 @@ function drawLibrary() {
   $('#libnote').textContent = 'Files in your download folder and category folders, newest first.';
 }
 $('#libq').oninput = drawLibrary;
+
+// ---------- media preview ----------
+const VIDEO = ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'm4v', 'mpg', 'mpeg', 'ts', '3gp'];
+const vid = $('#mvid'), still = $('#mstill');
+// M: the open video. Videos the browser can't play arrive as a stream from `off` seconds, so seeking restarts it;
+// a stepped frame is a still picture from the server until Play.
+let M = null;
+const fileUrl = p => './api/library/file?path=' + encodeURIComponent(p);
+const q = (p, t) => `?path=${encodeURIComponent(p)}&t=${t.toFixed(3)}`;
+const mnow = () => !M ? 0 : M.still != null ? M.still : M.info.direct ? vid.currentTime : M.off + vid.currentTime;
+const clock = s => `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, '0')}`;
+function stream(t, play) { M.off = t; M.still = null; still.hidden = true; vid.src = './api/media/play' + q(M.path, t); if (play) vid.play().catch(() => {}); }
+async function openMedia(path, t = 0) {
+  if (view !== 'media') go('media');
+  const info = await api('/api/media/info' + q(path, 0)).catch(e => { say(e.message, false); return null; });
+  if (!info) return;
+  M = { path, info, off: 0, still: null };
+  $('#mbox').hidden = false; $('#mnone').hidden = true; $('#mpick').value = path;
+  $('#mseekrow').hidden = info.direct; $('#mseek').max = info.duration || 0;
+  $('#mnote').textContent = info.direct ? '' : `This ${info.codec} video is converted for the browser as it plays, so moving to another spot takes a moment.`;
+  if (info.direct) { still.hidden = true; vid.src = fileUrl(path); vid.currentTime = t; } else stream(t, false);
+  tick();
+}
+const step = frames => stepBy(frames / (M?.info.fps || 25));
+function stepBy(d) {
+  if (!M) return;
+  vid.pause();
+  const t = Math.min(Math.max(0, mnow() + d), M.info.duration || Infinity);
+  if (M.info.direct) vid.currentTime = t;
+  else { M.still = t; still.src = './api/media/frame' + q(M.path, t); still.hidden = false; }
+  tick();
+}
+function tick() { if (!M) return; const t = mnow(); $('#mtime').textContent = clock(t) + (M.info.duration ? ' / ' + clock(M.info.duration) : ''); if (document.activeElement !== $('#mseek')) $('#mseek').value = t; }
+vid.addEventListener('timeupdate', tick);
+vid.addEventListener('play', () => { if (M && !M.info.direct && M.still != null) stream(M.still, true); });
+$('#mseek').onchange = e => { if (M) stream(+e.target.value, !vid.paused); };
+$('#mpick').onchange = e => e.target.value && openMedia(e.target.value);
+document.addEventListener('keydown', e => {
+  if (view !== 'media' || !M || !['ArrowLeft', 'ArrowRight'].includes(e.key) || e.target.matches('input,select,textarea')) return;
+  e.preventDefault();
+  const dir = e.key === 'ArrowLeft' ? -1 : 1;
+  e.shiftKey ? stepBy(dir) : step(dir);
+});
+document.addEventListener('click', e => { const a = e.target.closest('a[data-play]'); if (a) { e.preventDefault(); openMedia(a.dataset.play, +(a.dataset.t || 0)); } });
+function drawPick() {
+  const vids = lib.filter(f => isVideo(f.name));
+  $('#mpick').innerHTML = `<option value="">${vids.length ? 'Pick a video' : 'No finished videos yet'}</option>` + vids.map(f => `<option value="${esc(f.path)}">${esc(f.path)}</option>`).join('');
+  if (M) $('#mpick').value = M.path;
+}
+
+// ---------- FrameFinder ----------
+const FF = (() => { try { return { skip: 4, thr: 70, ...JSON.parse(localStorage.getItem('fafnir.ff')) }; } catch { return { skip: 4, thr: 70 }; } })();
+$('#ffskip').value = FF.skip; $('#ffthr').value = FF.thr;
+const ffOpts = () => { FF.skip = Math.max(0, +$('#ffskip').value || 0); FF.thr = Math.min(100, Math.max(1, +$('#ffthr').value || 70)); localStorage.setItem('fafnir.ff', JSON.stringify(FF)); return { skip: FF.skip, threshold: FF.thr }; };
+async function drawRefs() {
+  const names = await api('/api/frame/refs').catch(() => []);
+  $('#refcount').textContent = names.length;
+  $('#refs').innerHTML = names.length ? names.map(n => `<figure><img src="./api/frame/refs/${encodeURIComponent(n)}" alt="Reference frame ${esc(n)}" loading="lazy"><figcaption><span title="${esc(n)}">${esc(n)}</span>${iconBtn('bin', `Remove reference ${n}`, `data-refdel="${esc(n)}"`)}</figcaption></figure>`).join('')
+    : '<p class="muted" style="margin:0">No reference frames yet.</p>';
+}
+$('#refs').addEventListener('click', e => { const b = e.target.closest('[data-refdel]'); if (b) run(api('/api/frame/refs/' + encodeURIComponent(b.dataset.refdel), { method: 'DELETE' })).then(drawRefs); });
+$('#refup').onchange = async e => {
+  for (const f of e.target.files) await run(api('/api/frame/refs/' + encodeURIComponent(f.name.replace(/[\/]/g, '_')), { method: 'PUT', body: f }));
+  e.target.value = ''; drawRefs();
+};
+let ffT, ffLast = { rows: [] };
+async function ffPoll() {
+  clearTimeout(ffT);
+  const s = await api('/api/frame/scan').catch(() => null); if (!s) return;
+  ffLast = s;
+  $('#ffgo').disabled = s.running; $('#ffstop').hidden = !s.running;
+  $('#ffprog').textContent = s.total ? `${s.rows.length} of ${s.total} scanned${s.running ? '…' : ''}` : '';
+  $('#ffempty').hidden = s.rows.length > 0;
+  $('#ffrows').innerHTML = s.rows.map(r => `<tr><td class="nm" title="${esc(r.path)}">${r.deleted ? `<s>${esc(r.path)}</s>` : `<a href="#media" data-play="${esc(r.path)}" data-t="${r.at}">${esc(r.path)}</a>`}</td>
+    <td class="r mono">${r.faulty ? '' : r.score.toFixed(0) + ' %'}</td><td>${esc(r.ref)}</td><td class="r mono">${r.faulty ? '' : clock(r.at)}</td>
+    <td>${r.faulty ? `<span class="no" title="${esc(r.note)}">Can't be read</span>` : r.deleted ? 'No match, deleted' : r.matched ? 'Match' : '<span class="muted">No match</span>'}</td></tr>`).join('');
+  const del = s.rows.filter(r => !r.matched && !r.faulty && !r.deleted);
+  $('#ffdel').hidden = s.running || !del.length; $('#ffdel').textContent = `Delete ${del.length} without a match`;
+  if (s.running) ffT = setTimeout(ffPoll, 1500);
+  return s;
+}
+$('#ffform').onsubmit = e => {
+  e.preventDefault();
+  const paths = lib.filter(f => isVideo(f.name)).map(f => f.path);
+  if (!paths.length) return say('There are no finished videos in the Library.', false);
+  run(api('/api/frame/scan', json('POST', { paths, ...ffOpts() }))).then(r => r && ffPoll());
+};
+function ffDelete() {
+  const del = ffLast.rows.filter(r => !r.matched && !r.faulty && !r.deleted).map(r => r.path);
+  if (!del.length || !confirm(`Delete ${del.length} video${del.length > 1 ? 's' : ''} without a match from the disk? This can't be undone.`)) return;
+  run(api('/api/frame/delete', json('POST', { paths: del })).then(r => { del.forEach(p => { const row = ffLast.rows.find(x => x.path === p); if (row) row.deleted = true; }); library(); return r; }), 'Deleted.').then(() => ffPoll());
+}
+async function scanDelete() {
+  if (!M) return;
+  const o = ffOpts(), name = M.path.split('/').pop();
+  if (!confirm(`Scan ${name} for your reference frames, and delete it from the disk if none reaches ${o.threshold} %? This can't be undone.`)) return;
+  const r = await run(api('/api/frame/scan', json('POST', { paths: [M.path], ...o, delete: true })));
+  if (!r) return;
+  say('Scanning…');
+  let s; do { await new Promise(f => setTimeout(f, 1000)); s = await api('/api/frame/scan').catch(() => null); } while (s?.running);
+  const row = s?.rows[0];
+  if (!row) return;
+  if (row.deleted) { say(`No match (best ${row.score.toFixed(0)} %), so ${name} was deleted.`); vid.removeAttribute('src'); vid.load(); M = null; $('#mbox').hidden = true; $('#mnone').hidden = false; library(); }
+  else if (row.faulty) say(`${name} couldn't be read, so it was kept.`, false);
+  else say(`Match: ${row.score.toFixed(0)} % with ${row.ref} at ${clock(row.at)}. Kept.`);
+}
 
 // ---------- events ----------
 document.addEventListener('click', e => {
@@ -827,6 +972,12 @@ document.addEventListener('click', e => {
     case 'selall': { const t = tab(), rows = visible(t); rows.every(h => t.sel.has(h.key)) ? t.sel.clear() : rows.forEach(h => t.sel.add(h.key)); drawResults(); break; }
     case 'freset': tab().f = loadF(); drawFilters(); drawResults(); break;
     case 'fsave': localStorage.setItem('fafnir.filters', JSON.stringify(tab().f)); say('Saved as the default for new searches.'); break;
+    case 'mprev': step(-1); break;
+    case 'mnext': step(1); break;
+    case 'maddref': if (M) run(api('/api/frame/refs', json('POST', { path: M.path, t: mnow() })).then(r => { drawRefs(); return r; }), 'Added to FrameFinder.'); break;
+    case 'mscandel': scanDelete(); break;
+    case 'ffstop': run(api('/api/frame/scan/stop', { method: 'POST' }), 'Stopping after the current video.'); break;
+    case 'ffdelete': ffDelete(); break;
     case 'pickcancel': $('#picker').close(); break;
     case 'pickuse': $('#' + pickTarget).value = pickPath; $('#picker').close(); break;
   }
@@ -890,7 +1041,9 @@ drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); uploadVpn(e.dataTransfer.files[0]); });
 
 // ---------- start ----------
-go(['search', 'downloads', 'library', 'media', 'frame', 'network', 'vpn', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'search');
+const VIEWS = ['search', 'downloads', 'library', 'media', 'frame', 'network', 'vpn', 'settings'];
+go(VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'search');
+addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v !== view && VIEWS.includes(v)) go(v); });
 loadSettings().then(() => { newTab(); }).catch(e => say(e.message, false));
 status(); lists();
 setInterval(lists, 1500); setInterval(poll, 2000); setInterval(status, 5000); setInterval(drawLog, 3000); drawLog();

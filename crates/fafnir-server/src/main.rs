@@ -2,6 +2,7 @@
 
 mod downloads;
 mod g2udp;
+mod media;
 mod gnutella2;
 mod net;
 mod settings;
@@ -34,6 +35,7 @@ struct App {
     g2: gnutella2::G2,
     g1: gnutella2::G2,
     auto: Mutex<vpngate::Auto>,
+    scan: media::Scans,
 }
 
 type Res = Result<Json<Value>, (StatusCode, String)>;
@@ -61,6 +63,7 @@ async fn main() {
         g2: Default::default(),
         g1: gnutella2::G2::g1(),
         auto: Mutex::new(vpngate::Auto::load(&data_dir)),
+        scan: Default::default(),
     });
     app.limiter.set(app.settings.lock().unwrap().download_limit_kib);
     tokio::spawn(watch_tunnel(app.clone()));
@@ -82,6 +85,14 @@ async fn main() {
         .route("/api/downloads/{id}", delete(remove_download))
         .route("/api/library", get(library))
         .route("/api/library/file", get(library_file))
+        .route("/api/media/info", get(media::info))
+        .route("/api/media/play", get(media::play))
+        .route("/api/media/frame", get(media::frame))
+        .route("/api/frame/refs", get(media::refs).post(media::ref_from_video))
+        .route("/api/frame/refs/{name}", get(media::ref_file).put(media::ref_upload).delete(media::ref_delete))
+        .route("/api/frame/scan", get(media::scan_status).post(media::scan))
+        .route("/api/frame/scan/stop", post(media::scan_stop))
+        .route("/api/frame/delete", post(media::delete_files))
         .route("/api/torrents", get(list_torrents).post(add_torrent_link))
         .route("/api/torrents/file", post(add_torrent_file))
         .route("/api/torrents/{id}", delete(remove_torrent))

@@ -415,3 +415,23 @@ mod tests {
         }
     }
 }
+
+/// Reference images in `dir`, with their ranges.txt ranges (default the whole video).
+pub fn load_refs(dir: &Path) -> Vec<Ref> {
+    let ranges = read_ranges(dir);
+    ref_files(dir).into_iter().filter_map(|p| {
+        let name = p.file_name()?.to_string_lossy().into_owned();
+        let img = image::open(&p).ok()?;
+        let (lo, hi, rev) = ranges.get(&name).and_then(|r| parse_range(r)).unwrap_or((0.0, 1.0, false));
+        Some(Ref { name, img: img.to_luma8(), rgb: None, lo, hi, rev })
+    }).collect()
+}
+
+/// Frames per second of the first video stream.
+pub fn fps(video: &Path) -> Option<f64> {
+    let o = cmd("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0"]).arg(video).output().ok()?;
+    let s = String::from_utf8_lossy(&o.stdout);
+    let (n, d) = s.trim().split_once('/')?;
+    let f = n.parse::<f64>().ok()? / d.parse::<f64>().ok()?;
+    (f.is_finite() && f > 0.0).then_some(f)
+}
