@@ -66,10 +66,10 @@ impl Torrents {
         }).collect())
     }
 
-    /// Forgets the torrent; downloaded files stay.
+    /// Forgets the torrent and deletes its files from the disk.
     pub async fn remove(&self, id: usize) -> Result<(), String> {
         let s = self.session.get().ok_or("no torrents")?;
-        s.delete(id.into(), false).await.map_err(|e| format!("{e:#}"))
+        s.delete(id.into(), true).await.map_err(|e| format!("{e:#}"))
     }
 }
 

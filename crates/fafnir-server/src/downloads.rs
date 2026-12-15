@@ -80,6 +80,18 @@ pub struct Download {
     ended: Option<std::time::Instant>,
 }
 
+impl Download {
+    fn delete_file(&self) {
+        let Some(t) = &self.target else { return };
+        let f = match (&self.state, &self.path) {
+            (State::Done, Some(rel)) => t.root.join(rel),
+            (State::Done, None) => return,
+            _ => t.incomplete.join(format!("{}.part", self.name)),
+        };
+        let _ = std::fs::remove_file(f);
+    }
+}
+
 #[derive(Default)]
 pub struct Downloads { list: Mutex<Vec<Download>>, next: Mutex<u64> }
 
@@ -90,19 +102,24 @@ impl Downloads {
         self.list.lock().unwrap().iter().find(|d| d.id == id).map(|d| d.cancel.store(true, Ordering::Relaxed)).is_some()
     }
 
-    /// Takes a finished, failed or cancelled download off the list. Files on disk are left alone.
+    /// Takes a finished, failed or cancelled download off the list and deletes its file from the disk:
+    /// the finished file, or the unfinished `.part`.
     pub fn remove(&self, id: u64) -> bool {
         let mut l = self.list.lock().unwrap();
-        let n = l.len();
-        l.retain(|d| d.id != id || matches!(d.state, State::Running | State::Retrying(_)));
-        l.len() < n
+        let Some(i) = l.iter().position(|d| d.id == id && !matches!(d.state, State::Running | State::Retrying(_))) else { return false };
+        l.remove(i).delete_file();
+        true
     }
 
     /// Forgets failed downloads that ended more than `hours` ago (0 = keep them).
     pub fn forget_failed(&self, hours: u32) {
         if hours == 0 { return; }
         let max = std::time::Duration::from_secs(hours as u64 * 3600);
-        self.list.lock().unwrap().retain(|d| !matches!(d.state, State::Failed(_)) || d.ended.is_none_or(|t| t.elapsed() < max));
+        self.list.lock().unwrap().retain(|d| {
+            let keep = !matches!(d.state, State::Failed(_)) || d.ended.is_none_or(|t| t.elapsed() < max);
+            if !keep { d.delete_file(); }
+            keep
+        });
     }
 
     /// URL and target of a failed or cancelled download, so the caller can pass the connection guard again before `retry`.
@@ -421,7 +438,9 @@ mod tests {
         let id = dl.start(Via::Http(reqwest::Client::new()), format!("http://{addr}/a.txt").parse().unwrap(), None, target, Arc::default());
         let d = wait(&dl, id).await;
         assert_eq!((d.state, d.tries, d.path.as_deref()), (State::Done, 2, Some("Fafnir/a.txt")));
+        assert!(dir.join("Fafnir/a.txt").exists());
         assert!(dl.remove(id) && dl.list().is_empty());
+        assert!(!dir.join("Fafnir/a.txt").exists(), "removing a download deletes its file");
         let _ = std::fs::remove_dir_all(dir);
     }
 

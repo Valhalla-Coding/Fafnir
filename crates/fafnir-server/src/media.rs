@@ -117,8 +117,13 @@ pub async fn ref_from_video(State(app): State<Arc<App>>, Json(q): Json<At>) -> R
 
 // ---------- scans ----------
 
+/// One scan at a time, by hand or by auto-scan; auto-scan adds its rows to the last results.
 #[derive(Default)]
-pub struct Scan { running: bool, total: usize, rows: Vec<Value>, stop: Arc<AtomicBool> }
+pub struct Scan {
+    running: bool, total: usize, rows: Vec<Value>, stop: Arc<AtomicBool>,
+    /// Auto-scan: videos already checked (path, size, modified) under `sig` (reference frames and options).
+    seen: std::collections::HashSet<(String, u64, u64)>, sig: String,
+}
 pub type Scans = Mutex<Scan>;
 
 #[derive(Deserialize)]
@@ -128,7 +133,7 @@ pub struct ScanReq {
     skip: u32,
     /// Score (percent) that counts as a match.
     threshold: f32,
-    /// Delete each scanned video that doesn't match (the page asks first). Faulty files are never deleted.
+    /// Delete each scanned video that matches (the page asks first). Faulty files are never deleted.
     #[serde(default)] delete: bool,
 }
 
@@ -146,24 +151,73 @@ pub async fn scan(State(app): State<Arc<App>>, Json(q): Json<ScanReq>) -> Res {
     let stop = {
         let mut s = app.scan.lock().unwrap();
         if s.running { return Err(bad("A scan is already running.")); }
-        *s = Scan { running: true, total: files.len(), rows: vec![], stop: Arc::new(AtomicBool::new(false)) };
+        (s.running, s.total, s.rows, s.stop) = (true, files.len(), vec![], Arc::new(AtomicBool::new(false)));
         s.stop.clone()
     };
     let app2 = app.clone();
     tokio::task::spawn_blocking(move || {
         for (rel, p) in files {
             if stop.load(Ordering::Relaxed) { break; }
-            let interval = (q.skip as f64 + 1.0) / ff::fps(&p).unwrap_or(25.0);
-            let row = ff::scan_video(&p, &refs, interval, Some(q.threshold));
-            let matched = !row.faulty && row.score >= q.threshold;
-            let deleted = q.delete && !matched && !row.faulty && std::fs::remove_file(&p).is_ok();
-            app2.scan.lock().unwrap().rows.push(json!({
-                "path": rel, "score": row.score, "ref": row.best_ref, "at": row.at, "faulty": row.faulty, "note": row.note, "matched": matched, "deleted": deleted,
-            }));
+            let row = scan_one(&rel, &p, &refs, q.skip, q.threshold, q.delete, false);
+            app2.scan.lock().unwrap().rows.push(row);
         }
         app2.scan.lock().unwrap().running = false;
     });
     Ok(Json(json!({ "started": true })))
+}
+
+/// Scans one video; with `delete`, a match is deleted from the disk. Faulty files are never deleted.
+fn scan_one(rel: &str, p: &Path, refs: &[ff::Ref], skip: u32, threshold: f32, delete: bool, auto: bool) -> Value {
+    let interval = (skip as f64 + 1.0) / ff::fps(p).unwrap_or(25.0);
+    let row = ff::scan_video(p, refs, interval, Some(threshold));
+    let matched = !row.faulty && row.score >= threshold;
+    let deleted = delete && matched && std::fs::remove_file(p).is_ok();
+    json!({ "path": rel, "score": row.score, "ref": row.best_ref, "at": row.at, "faulty": row.faulty, "note": row.note, "matched": matched, "deleted": deleted, "auto": auto })
+}
+
+/// Auto-scan: while it's on, every minute scans the Library videos not yet checked with the current
+/// reference frames and options, and deletes the matches when auto-delete is on.
+pub async fn auto_scan(app: Arc<App>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(if cfg!(test) { 1 } else { 60 })).await;
+        let app = app.clone();
+        let _ = tokio::task::spawn_blocking(move || auto_pass(&app)).await;
+    }
+}
+
+fn auto_pass(app: &App) {
+    let o = app.settings.lock().unwrap().framefinder.clone();
+    if !o.auto_scan { return; }
+    let names: Vec<String> = ff::ref_files(&refs_dir(app)).iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+    if names.is_empty() { return; }
+    let sig = format!("{names:?} {} {} {}", o.skip, o.threshold, o.auto_delete);
+    let now = g2::client::now();
+    let todo: Vec<(String, (String, u64, u64))> = crate::library_files(app).into_iter()
+        .filter(|f| f["category"] == "video" && f["modified"].as_u64().is_some_and(|m| now.saturating_sub(m) > 60)) // still being written
+        .map(|f| { let rel = f["path"].as_str().unwrap_or_default().to_string(); (rel.clone(), (rel, f["size"].as_u64().unwrap_or(0), f["modified"].as_u64().unwrap_or(0))) })
+        .collect();
+    let (todo, stop) = {
+        let mut s = app.scan.lock().unwrap();
+        if s.running { return; }
+        if s.sig != sig { s.seen.clear(); s.sig = sig; }
+        let todo: Vec<_> = todo.into_iter().filter(|(_, k)| !s.seen.contains(k)).collect();
+        if todo.is_empty() { return; }
+        if s.rows.len() > 500 { s.rows.clear(); s.total = 0; } // shortcut: results kept in memory only, capped at about 500 rows
+        s.running = true; s.total += todo.len(); s.stop = Arc::new(AtomicBool::new(false));
+        (todo, s.stop.clone())
+    };
+    let refs = ff::load_refs(&refs_dir(app));
+    for (rel, key) in todo {
+        if stop.load(Ordering::Relaxed) { break; }
+        let row = match lib_path(app, &rel) {
+            Ok(p) => scan_one(&rel, &p, &refs, o.skip, o.threshold, o.auto_delete, true),
+            Err(_) => { let mut s = app.scan.lock().unwrap(); s.total -= 1; continue; } // gone meanwhile
+        };
+        let mut s = app.scan.lock().unwrap();
+        s.seen.insert(key);
+        s.rows.push(row);
+    }
+    app.scan.lock().unwrap().running = false;
 }
 
 #[derive(Deserialize)]

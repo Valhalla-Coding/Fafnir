@@ -71,6 +71,25 @@ pub struct Settings {
     pub share_mode: bool,
     /// The folder counted while share mode is on; empty = the download folder.
     pub share_dir: String,
+    pub framefinder: FrameFinder,
+}
+
+/// FrameFinder finds videos that contain a reference frame, to remove them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameFinder {
+    /// Frames skipped between two checked frames.
+    pub skip: u32,
+    /// Score (percent) that counts as a match.
+    pub threshold: f32,
+    /// Scan new videos in the Library folders by itself.
+    pub auto_scan: bool,
+    /// While auto-scanning, delete each video that matches.
+    pub auto_delete: bool,
+}
+
+impl Default for FrameFinder {
+    fn default() -> Self { FrameFinder { skip: 4, threshold: 70.0, auto_scan: false, auto_delete: false } }
 }
 
 pub const CATEGORIES: &[(&str, &[&str])] = &[
@@ -89,7 +108,7 @@ pub fn category(file_name: &str) -> Option<&'static str> {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, openvpn_user: String::new(), openvpn_password: String::new(), auto_country: String::new(), auto_check: 5, mode: Mode::None, proxy: Proxy::default(), retries: 3, forget_failed_hours: 0, ui: serde_json::Value::Null, share_mode: false, share_dir: String::new() }
+        Settings { download_dir: "Fafnir".into(), incomplete_dir: String::new(), category_dirs: BTreeMap::new(), download_limit_kib: 0, vpn: Tunnel::Wireguard, openvpn_user: String::new(), openvpn_password: String::new(), auto_country: String::new(), auto_check: 5, mode: Mode::None, proxy: Proxy::default(), retries: 3, forget_failed_hours: 0, ui: serde_json::Value::Null, share_mode: false, share_dir: String::new(), framefinder: FrameFinder::default() }
     }
 }
 
@@ -122,6 +141,8 @@ impl Settings {
         }
         if !(self.auto_country.is_empty() || self.auto_country.len() == 2 && self.auto_country.chars().all(|c| c.is_ascii_alphabetic())) { return Err("Country must be a two-letter code".into()); }
         if !(1..=30).contains(&self.auto_check) { return Err("Servers to test at once must be 1 to 30".into()); }
+        if !(1.0..=100.0).contains(&self.framefinder.threshold) { return Err("A FrameFinder match must be 1 to 100 %".into()); }
+        if self.framefinder.skip > 500 { return Err("FrameFinder can skip at most 500 frames".into()); }
         if self.ui.to_string().len() > 16_384 { return Err("Page preferences are too big".into()); }
         if self.mode != Mode::None {
             if self.proxy.host.trim().is_empty() || self.proxy.host.contains(['/', ' ', '@']) {

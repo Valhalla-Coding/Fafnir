@@ -68,6 +68,7 @@ async fn main() {
     app.limiter.set(app.settings.lock().unwrap().download_limit_kib);
     tokio::spawn(watch_tunnel(app.clone()));
     tokio::spawn(keep_gnutella(app.clone()));
+    tokio::spawn(media::auto_scan(app.clone()));
     let router = Router::new()
         .route("/", get(|| async { axum::response::Html(include_str!("../static/index.html")) }))
         .route("/healthz", get(|| async { "ok" }))
@@ -92,7 +93,7 @@ async fn main() {
         .route("/api/frame/refs/{name}", get(media::ref_file).put(media::ref_upload).delete(media::ref_delete))
         .route("/api/frame/scan", get(media::scan_status).post(media::scan))
         .route("/api/frame/scan/stop", post(media::scan_stop))
-        .route("/api/frame/delete", post(media::delete_files))
+        .route("/api/library/delete", post(media::delete_files))
         .route("/api/torrents", get(list_torrents).post(add_torrent_link))
         .route("/api/torrents/file", post(add_torrent_file))
         .route("/api/torrents/{id}", delete(remove_torrent))
@@ -536,18 +537,21 @@ async fn remove_download(State(app): State<Arc<App>>, UrlPath(id): UrlPath<u64>)
 
 /// Finished files in the download folder and the category folders, newest first.
 async fn library(State(app): State<Arc<App>>) -> Res {
-    let s = app.settings.lock().unwrap().clone();
-    let root = app.download_root.clone();
-    let mut dirs = vec![s.download_path(&root)];
-    dirs.extend(s.category_dirs.values().filter_map(|d| settings::safe_subdir(d)).map(|d| root.join(d)));
-    let files = tokio::task::spawn_blocking(move || {
-        let mut out = std::collections::BTreeMap::new();
-        for d in dirs { walk(&root, &d, 0, &mut out); }
-        let mut v: Vec<Value> = out.into_values().collect();
-        v.sort_by_key(|f| std::cmp::Reverse(f["modified"].as_u64()));
-        v
-    }).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let files = tokio::task::spawn_blocking(move || library_files(&app)).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!(files)))
+}
+
+/// Blocking: walks the Library folders.
+fn library_files(app: &App) -> Vec<Value> {
+    let s = app.settings.lock().unwrap().clone();
+    let root = &app.download_root;
+    let mut dirs = vec![s.download_path(root)];
+    dirs.extend(s.category_dirs.values().filter_map(|d| settings::safe_subdir(d)).map(|d| root.join(d)));
+    let mut out = std::collections::BTreeMap::new();
+    for d in dirs { walk(root, &d, 0, &mut out); }
+    let mut v: Vec<Value> = out.into_values().collect();
+    v.sort_by_key(|f| std::cmp::Reverse(f["modified"].as_u64()));
+    v
 }
 
 // shortcut: walks the disk on every request, capped at 5000 files 6 folders deep; index it if libraries get big.

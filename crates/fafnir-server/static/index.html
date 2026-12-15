@@ -168,6 +168,7 @@ dialog::backdrop{background:var(--scrim)}
 .subs button{text-align:left;color:var(--ink);padding:8px 10px}
 @media (max-width:700px){.fgrid{grid-template-columns:minmax(0,1fr)}.proxygrid{grid-template-columns:minmax(0,1fr)}h1{font-size:28px}}
 @media (prefers-reduced-motion:reduce){.group svg{transition:none}}
+.icon.armed,.icon.armed:hover,.btn.armed,.btn.armed:hover{background:var(--danger);color:var(--surface);border-color:var(--danger)}
 </style>
 </head>
 <body>
@@ -268,14 +269,14 @@ dialog::backdrop{background:var(--scrim)}
     </div>
     <div style="display:flex;flex-direction:column;gap:8px" id="failwrap">
       <div class="row"><button class="group" aria-expanded="true" data-group="failed"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>Failed <span class="mono muted" id="fcount">0</span></button>
-        <span class="grow"></span><button class="btn quiet" data-act="retryall">Retry all</button><button class="btn quiet" data-act="clearfailed">Clear list</button></div>
+        <span class="grow"></span><button class="btn quiet" data-act="retryall">Retry all</button><button class="btn quiet danger" data-act="clearfailed" data-confirm>Clear list</button></div>
       <div class="grid" id="g-failed"><table class="tb"><thead><tr id="fhead"></tr></thead><tbody id="frows"></tbody></table></div>
     </div>
     <div style="display:flex;flex-direction:column;gap:8px">
       <button class="group" aria-expanded="true" data-group="done"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>Completed <span class="mono muted" id="ccount">0</span></button>
       <div class="grid" id="g-done"><table class="tb"><thead><tr id="chead"></tr></thead><tbody id="crows"></tbody></table><p class="empty" id="cempty">Nothing finished yet.</p></div>
     </div>
-    <p class="muted">Finished files open from their name, and stay in the Library after you clear them from these lists.</p>
+    <p class="muted">Finished files open from their name. The bin deletes a download's file from the disk, finished or not: press it once, then again to delete.</p>
   </section>
 
   <!-- NOT BUILT YET -->
@@ -292,15 +293,15 @@ dialog::backdrop{background:var(--scrim)}
       <div class="stage"><video id="mvid" controls playsinline preload="metadata"></video><img id="mstill" alt="The paused frame" hidden></div>
       <div class="row" id="mseekrow" hidden><label for="mseek" class="vh">Position in the video</label><input id="mseek" type="range" min="0" step="0.1" value="0" style="flex:1"></div>
       <div class="row"><button class="btn quiet" data-act="mprev">Back one frame</button><button class="btn quiet" data-act="mnext">Forward one frame</button><span class="mono" id="mtime"></span>
-        <span class="grow"></span><button class="btn" data-act="maddref">Add frame to FrameFinder</button><button class="btn quiet danger" data-act="mscandel">Scan and delete if no match</button></div>
-      <p class="muted">Left and right arrow keys step one frame, with Shift one second. <span id="mnote"></span></p>
+        <span class="grow"></span><button class="btn" data-act="maddref">Add frame to FrameFinder</button><button class="btn quiet danger" data-act="mscandel" data-confirm>Scan and delete if it matches</button><button class="icon del" data-act="mdel" data-confirm aria-label="Delete this video" title="Delete"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button></div>
+      <p class="muted">Left and right arrow keys step one frame, with Shift one second. Delete buttons ask once: press again to delete. <span id="mnote"></span></p>
     </div>
   </section>
 
   <!-- FRAMEFINDER -->
   <section data-view="frame" style="display:flex;flex-direction:column;gap:14px" hidden>
     <h1>FrameFinder</h1>
-    <p class="muted" style="max-width:720px;margin:0">Finds the finished videos that contain one of your reference frames. Add a frame from Media preview, or upload a picture.</p>
+    <p class="muted" style="max-width:720px;margin:0">Finds and removes the videos that contain one of your reference frames. Add a frame from Media preview, or upload a picture.</p>
     <div class="row"><h2 style="flex:1">Reference frames <span class="mono muted" id="refcount"></span></h2><label class="btn quiet" style="display:inline-flex;align-items:center">Upload a picture<input type="file" id="refup" accept="image/png,image/jpeg,image/bmp,image/webp" class="vh" multiple></label></div>
     <div class="refs" id="refs"></div>
     <form class="card" id="ffform" style="max-width:none">
@@ -309,7 +310,11 @@ dialog::backdrop{background:var(--scrim)}
         <label class="row">A match is <input id="ffthr" class="f mono" type="number" min="1" max="100" style="width:80px"> % or more</label>
         <span class="grow"></span><button class="btn primary" id="ffgo">Scan the Library's videos</button><button type="button" class="btn quiet" data-act="ffstop" id="ffstop" hidden>Stop</button>
       </div>
-      <p class="muted" style="margin:0">Fewer skipped frames find short moments but take longer. A scan stops at a video's first match.</p>
+      <div class="row" style="gap:20px">
+        <label class="check"><input type="checkbox" id="ffauto">Scan new videos in the Library by itself</label>
+        <label class="check"><input type="checkbox" id="ffautodel">and delete the ones that match</label>
+      </div>
+      <p class="muted" style="margin:0">Fewer skipped frames find short moments but take longer. A scan stops at a video's first match. Auto-scan checks every minute; changing the frames or options checks every video again.</p>
     </form>
     <div class="row"><h2 style="flex:1">Results</h2><span class="muted" id="ffprog"></span><button class="btn quiet danger" data-act="ffdelete" id="ffdel" hidden></button></div>
     <div class="grid" style="max-height:none"><table class="tb"><thead><tr><th>Name</th><th class="r">Score</th><th>Reference</th><th class="r">At</th><th>Result</th></tr></thead><tbody id="ffrows"></tbody></table><p class="empty" id="ffempty">No scan yet.</p></div>
@@ -574,7 +579,7 @@ function drawNetwork() {
 let settings, cats = [], hasPassword = false;
 async function loadSettings() {
   const r = await api('/api/settings');
-  settings = r.settings; cats = r.categories; hasPassword = r.has_password;
+  settings = r.settings; cats = r.categories; hasPassword = r.has_password; drawFF();
   $('#dldir').value = settings.download_dir; $('#incdir').value = settings.incomplete_dir;
   $('#shareon').checked = settings.share_mode; $('#sharedir').value = settings.share_dir;
   $('#limit').value = settings.download_limit_kib; $('#retries').value = settings.retries; $('#forget').value = settings.forget_failed_hours;
@@ -774,7 +779,7 @@ let prev = {}, prevT = 0, open = { active: true, failed: true, done: true }, fai
 const ICON = {
   x: '<path d="M6 6l12 12M18 6L6 18"/>', bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', retry: '<path d="M20 12a8 8 0 1 1-3-6.2M20 4v5h-5"/>',
 };
-const iconBtn = (kind, label, attr) => `<button class="icon${kind === 'retry' ? '' : ' del'}" aria-label="${esc(label)}" title="${esc(label.split(' ')[0])}" ${attr}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">${ICON[kind]}</svg></button>`;
+const iconBtn = (kind, label, attr) => `<button class="icon${kind === 'retry' ? '' : ' del'}" aria-label="${esc(label)}" title="${esc(label.split(' ')[0])}" ${kind === 'bin' ? 'data-confirm' : ''} ${attr}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">${ICON[kind]}</svg></button>`;
 const isVideo = n => VIDEO.includes(extOf(n));
 const fileLink = (i) => !i.path ? esc(i.name) : isVideo(i.name) ? `<a href="#media" data-play="${esc(i.path)}" title="Play ${esc(i.name)}">${esc(i.name)}</a>`
   : `<a href="./api/library/file?path=${encodeURIComponent(i.path)}" target="_blank" rel="noopener" title="Open ${esc(i.name)}">${esc(i.name)}</a>`;
@@ -796,7 +801,7 @@ async function lists() {
   $('#nav-count').textContent = act.length; $('#acount').textContent = act.length; $('#fcount').textContent = fail.length; $('#ccount').textContent = done.length;
   $('#rate').textContent = rate(act.reduce((s, i) => s + i.speed, 0));
   const pct = i => i.size ? Math.min(100, i.done / i.size * 100) : 0;
-  const remove = i => i.kind === 't' ? iconBtn('bin', `Remove ${i.name}`, `data-tremove="${i.id}"`) : iconBtn('bin', `Remove ${i.name} from the list`, `data-dremove="${i.id}"`);
+  const remove = i => i.kind === 't' ? iconBtn('bin', `Delete ${i.name}`, `data-tremove="${i.id}"`) : iconBtn('bin', `Delete ${i.name}`, `data-dremove="${i.id}"`);
   const retry = i => i.kind === 'd' ? iconBtn('retry', `Retry ${i.name}`, `data-retry="${i.id}"`) : '';
   const sizeCell = i => `<span class="mono">${size(i.size)}</span>`;
   const mono = v => v === '' || v == null ? '' : `<span class="mono">${esc(v)}</span>`;
@@ -825,8 +830,8 @@ function drawLibrary() {
   $('#libcats').innerHTML = catsShown.map(([k, l, n]) => `<button class="pill" data-libcat="${k}" aria-pressed="${libCat === k}">${l} <span class="mono">${n}</span></button>`).join('');
   const q = $('#libq').value.trim().toLowerCase();
   const rows = lib.filter(f => (libCat === 'all' || f.category === libCat) && (!q || f.name.toLowerCase().includes(q)));
-  $('#lhead').innerHTML = head('library');
-  $('#lrows').innerHTML = rows.map(f => `<tr><td class="nm" title="${esc(f.path)}">${fileLink(f)}</td>${cells('library', { type: f.category, size: `<span class="mono">${size(f.size)}</span>`, added: f.modified ? fmtTime(f.modified) : '', folder: `<span class="mono">${esc(f.path.split('/').slice(0, -1).join('/') || '/')}</span>` })}</tr>`).join('');
+  $('#lhead').innerHTML = head('library', '<th></th>');
+  $('#lrows').innerHTML = rows.map(f => `<tr><td class="nm" title="${esc(f.path)}">${fileLink(f)}</td>${cells('library', { type: f.category, size: `<span class="mono">${size(f.size)}</span>`, added: f.modified ? fmtTime(f.modified) : '', folder: `<span class="mono">${esc(f.path.split('/').slice(0, -1).join('/') || '/')}</span>` })}<td>${iconBtn('bin', `Delete ${f.name}`, `data-libdel="${esc(f.path)}"`)}</td></tr>`).join('');
   $('#lempty').hidden = rows.length > 0;
   $('#lempty').textContent = lib.length ? 'Nothing matches.' : 'No finished files yet.';
   $('#libnote').textContent = 'Files in your download folder and category folders, newest first.';
@@ -876,6 +881,21 @@ document.addEventListener('keydown', e => {
   e.shiftKey ? stepBy(dir) : step(dir);
 });
 document.addEventListener('click', e => { const a = e.target.closest('a[data-play]'); if (a) { e.preventDefault(); openMedia(a.dataset.play, +(a.dataset.t || 0)); } });
+function closeMedia() { vid.removeAttribute('src'); vid.load(); M = null; $('#mbox').hidden = true; $('#mnone').hidden = false; library(); }
+const delFiles = paths => api('/api/library/delete', json('POST', { paths })).then(r => { if (!r.deleted) throw new Error('Nothing was deleted: the file is gone or locked.'); return r; });
+// bins and other delete buttons: the first press arms, the second within 4 s deletes
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-confirm]');
+  if (!b) return;
+  if (b.classList.contains('armed')) { setTimeout(() => b.disarm?.()); return; } // second press: let the action run
+  e.stopImmediatePropagation(); e.preventDefault();
+  $$('.armed').forEach(x => x.disarm?.());
+  const label = b.getAttribute('aria-label'), title = b.title, text = b.classList.contains('icon') ? null : b.textContent;
+  b.classList.add('armed'); b.setAttribute('aria-label', 'Press again to delete'); b.title = 'Press again to delete';
+  if (text != null) b.textContent = 'Press again to delete';
+  const t = setTimeout(() => b.disarm?.(), 4000);
+  b.disarm = () => { clearTimeout(t); b.classList.remove('armed'); label == null ? b.removeAttribute('aria-label') : b.setAttribute('aria-label', label); b.title = title; if (text != null) b.textContent = text; b.disarm = null; };
+}, true);
 function drawPick() {
   const vids = lib.filter(f => isVideo(f.name));
   $('#mpick').innerHTML = `<option value="">${vids.length ? 'Pick a video' : 'No finished videos yet'}</option>` + vids.map(f => `<option value="${esc(f.path)}">${esc(f.path)}</option>`).join('');
@@ -883,9 +903,10 @@ function drawPick() {
 }
 
 // ---------- FrameFinder ----------
-const FF = (() => { try { return { skip: 4, thr: 70, ...JSON.parse(localStorage.getItem('fafnir.ff')) }; } catch { return { skip: 4, thr: 70 }; } })();
-$('#ffskip').value = FF.skip; $('#ffthr').value = FF.thr;
-const ffOpts = () => { FF.skip = Math.max(0, +$('#ffskip').value || 0); FF.thr = Math.min(100, Math.max(1, +$('#ffthr').value || 70)); localStorage.setItem('fafnir.ff', JSON.stringify(FF)); return { skip: FF.skip, threshold: FF.thr }; };
+// options live in settings.framefinder, so auto-scan uses them too
+function drawFF() { const f = settings.framefinder; $('#ffskip').value = f.skip; $('#ffthr').value = f.threshold; $('#ffauto').checked = f.auto_scan; $('#ffautodel').checked = f.auto_delete; $('#ffautodel').disabled = !f.auto_scan; if (view === 'frame') ffPoll(); }
+const ffOpts = () => ({ skip: Math.min(500, Math.max(0, +$('#ffskip').value || 0)), threshold: Math.min(100, Math.max(1, +$('#ffthr').value || 70)) });
+$('#ffform').onchange = () => { const auto = $('#ffauto').checked; save({ framefinder: { ...ffOpts(), auto_scan: auto, auto_delete: auto && $('#ffautodel').checked } }, auto ? ($('#ffautodel').checked ? 'Auto-scan on: matches are deleted.' : 'Auto-scan on: matches are listed, nothing is deleted.') : 'FrameFinder saved.'); };
 async function drawRefs() {
   const names = await api('/api/frame/refs').catch(() => []);
   $('#refcount').textContent = names.length;
@@ -901,16 +922,17 @@ let ffT, ffLast = { rows: [] };
 async function ffPoll() {
   clearTimeout(ffT);
   const s = await api('/api/frame/scan').catch(() => null); if (!s) return;
+  if (s.rows.length !== ffLast.rows.length) library(); // auto-scan may have deleted files
   ffLast = s;
   $('#ffgo').disabled = s.running; $('#ffstop').hidden = !s.running;
   $('#ffprog').textContent = s.total ? `${s.rows.length} of ${s.total} scanned${s.running ? '…' : ''}` : '';
   $('#ffempty').hidden = s.rows.length > 0;
   $('#ffrows').innerHTML = s.rows.map(r => `<tr><td class="nm" title="${esc(r.path)}">${r.deleted ? `<s>${esc(r.path)}</s>` : `<a href="#media" data-play="${esc(r.path)}" data-t="${r.at}">${esc(r.path)}</a>`}</td>
     <td class="r mono">${r.faulty ? '' : r.score.toFixed(0) + ' %'}</td><td>${esc(r.ref)}</td><td class="r mono">${r.faulty ? '' : clock(r.at)}</td>
-    <td>${r.faulty ? `<span class="no" title="${esc(r.note)}">Can't be read</span>` : r.deleted ? 'No match, deleted' : r.matched ? 'Match' : '<span class="muted">No match</span>'}</td></tr>`).join('');
-  const del = s.rows.filter(r => !r.matched && !r.faulty && !r.deleted);
-  $('#ffdel').hidden = s.running || !del.length; $('#ffdel').textContent = `Delete ${del.length} without a match`;
-  if (s.running) ffT = setTimeout(ffPoll, 1500);
+    <td>${r.faulty ? `<span class="no" title="${esc(r.note)}">Can't be read</span>` : r.deleted ? 'Match, deleted' : r.matched ? '<span class="no">Match</span>' : '<span class="muted">No match</span>'}${r.auto ? ' <span class="muted">(auto)</span>' : ''}</td></tr>`).join('');
+  const del = s.rows.filter(r => r.matched && !r.deleted);
+  $('#ffdel').hidden = s.running || !del.length; $('#ffdel').textContent = `Delete ${del.length} match${del.length > 1 ? 'es' : ''}`;
+  if (s.running || (view === 'frame' && settings?.framefinder.auto_scan)) ffT = setTimeout(ffPoll, s.running ? 1500 : 10000);
   return s;
 }
 $('#ffform').onsubmit = e => {
@@ -920,23 +942,22 @@ $('#ffform').onsubmit = e => {
   run(api('/api/frame/scan', json('POST', { paths, ...ffOpts() }))).then(r => r && ffPoll());
 };
 function ffDelete() {
-  const del = ffLast.rows.filter(r => !r.matched && !r.faulty && !r.deleted).map(r => r.path);
-  if (!del.length || !confirm(`Delete ${del.length} video${del.length > 1 ? 's' : ''} without a match from the disk? This can't be undone.`)) return;
-  run(api('/api/frame/delete', json('POST', { paths: del })).then(r => { del.forEach(p => { const row = ffLast.rows.find(x => x.path === p); if (row) row.deleted = true; }); library(); return r; }), 'Deleted.').then(() => ffPoll());
+  const del = ffLast.rows.filter(r => r.matched && !r.deleted).map(r => r.path);
+  if (!del.length) return;
+  run(api('/api/library/delete', json('POST', { paths: del })).then(r => { del.forEach(p => { const row = ffLast.rows.find(x => x.path === p); if (row) row.deleted = true; }); library(); return r; }), 'Deleted.').then(() => ffPoll());
 }
 async function scanDelete() {
   if (!M) return;
   const o = ffOpts(), name = M.path.split('/').pop();
-  if (!confirm(`Scan ${name} for your reference frames, and delete it from the disk if none reaches ${o.threshold} %? This can't be undone.`)) return;
   const r = await run(api('/api/frame/scan', json('POST', { paths: [M.path], ...o, delete: true })));
   if (!r) return;
   say('Scanning…');
   let s; do { await new Promise(f => setTimeout(f, 1000)); s = await api('/api/frame/scan').catch(() => null); } while (s?.running);
   const row = s?.rows[0];
   if (!row) return;
-  if (row.deleted) { say(`No match (best ${row.score.toFixed(0)} %), so ${name} was deleted.`); vid.removeAttribute('src'); vid.load(); M = null; $('#mbox').hidden = true; $('#mnone').hidden = false; library(); }
+  if (row.deleted) { say(`Match: ${row.score.toFixed(0)} % with ${row.ref} at ${clock(row.at)}, so ${name} was deleted.`); closeMedia(); }
   else if (row.faulty) say(`${name} couldn't be read, so it was kept.`, false);
-  else say(`Match: ${row.score.toFixed(0)} % with ${row.ref} at ${clock(row.at)}. Kept.`);
+  else say(`No match (best ${row.score.toFixed(0)} %). ${name} was kept.`);
 }
 
 // ---------- events ----------
@@ -954,10 +975,11 @@ document.addEventListener('click', e => {
   if (d.check) { e.stopPropagation(); select(d.check, e); }
   if (d.cancel) run(api(`/api/downloads/${d.cancel}/cancel`, { method: 'POST' })).then(lists);
   if (d.retry) run(api(`/api/downloads/${d.retry}/retry`, { method: 'POST' }), 'Trying again.').then(lists);
-  if (d.dremove) run(api(`/api/downloads/${d.dremove}`, { method: 'DELETE' })).then(lists);
+  if (d.dremove) run(api(`/api/downloads/${d.dremove}`, { method: 'DELETE' }), 'Deleted.').then(() => { lists(); library(); });
+  if (d.libdel) run(delFiles([d.libdel]), 'Deleted.').then(library);
   if (d.libcat) { libCat = d.libcat; drawLibrary(); }
   if (d.fall) { $$(`[data-${d.fall}]`).forEach(c => c.checked = !!d.on); readFilters(); }
-  if (d.tremove) run(api(`/api/torrents/${d.tremove}`, { method: 'DELETE' })).then(lists);
+  if (d.tremove) run(api(`/api/torrents/${d.tremove}`, { method: 'DELETE' }), 'Deleted.').then(lists);
   if (d.group) { const o = open[d.group] = !open[d.group]; b.setAttribute('aria-expanded', o); $('#g-' + d.group).hidden = !o; }
   if (d.browse) { pickTarget = d.browse; browse($('#' + d.browse).value.trim()); $('#picker').showModal(); }
   if (d.dir !== undefined) browse(d.dir);
@@ -965,7 +987,7 @@ document.addEventListener('click', e => {
     case 'newtab': newTab(); break;
     case 'autonext': run(api('/api/vpngate/next', { method: 'POST' }), 'Refreshing: fetching the list, testing servers and switching.').then(() => { drawLog(); drawAuto(); }); break;
     case 'retryall': Promise.all(failedIds.map(id => api(`/api/downloads/${id}/retry`, { method: 'POST' }).catch(() => null))).then(() => { say('Trying the failed downloads again.'); lists(); }); break;
-    case 'clearfailed': Promise.all(failedIds.map(id => api(`/api/downloads/${id}`, { method: 'DELETE' }).catch(() => null))).then(lists); break;
+    case 'clearfailed': Promise.all(failedIds.map(id => api(`/api/downloads/${id}`, { method: 'DELETE' }).catch(() => null))).then(() => { say('Cleared, and their unfinished files deleted.'); lists(); }); break;
     case 'reconnect': run(api('/api/vpn/reconnect', { method: 'POST' }), 'Reconnecting. The log in Settings › Connection shows how it goes.').then(() => { drawLog(); setTimeout(status, 3000); }); break;
     case 'copylog': navigator.clipboard.writeText(logText).then(() => say('Log copied.'), () => say('The browser blocked the clipboard. Select the log and copy it by hand.', false)); break;
     case 'getsel': getHits([...tab().sel]); break;
@@ -976,6 +998,7 @@ document.addEventListener('click', e => {
     case 'mnext': step(1); break;
     case 'maddref': if (M) run(api('/api/frame/refs', json('POST', { path: M.path, t: mnow() })).then(r => { drawRefs(); return r; }), 'Added to FrameFinder.'); break;
     case 'mscandel': scanDelete(); break;
+    case 'mdel': if (M) { const p = M.path; run(delFiles([p]), 'Deleted.').then(r => r && closeMedia()); } break;
     case 'ffstop': run(api('/api/frame/scan/stop', { method: 'POST' }), 'Stopping after the current video.'); break;
     case 'ffdelete': ffDelete(); break;
     case 'pickcancel': $('#picker').close(); break;
